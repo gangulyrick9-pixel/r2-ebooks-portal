@@ -1,8 +1,24 @@
 /// <reference lib="webworker" />
+import { env } from '@huggingface/transformers';
 import { KokoroTTS } from 'kokoro-js';
+
+env.allowLocalModels = false;
+env.useBrowserCache = true;
+
+const VERIFIED_VOICES = new Set([
+  'af_heart',
+  'af_bella',
+  'af_nicole',
+  'af_sky',
+  'am_adam',
+  'am_michael',
+  'bf_emma',
+  'bm_george',
+]);
 
 let tts: KokoroTTS | null = null;
 let loadingPromise: Promise<KokoroTTS> | null = null;
+let latestRequestId = 0;
 
 async function ensureModel(): Promise<KokoroTTS> {
   if (tts) return tts;
@@ -25,14 +41,19 @@ async function ensureModel(): Promise<KokoroTTS> {
         });
       },
     }
-  ).then((instance) => {
-    tts = instance;
-    self.postMessage({
-      type: 'ready',
-      voices: instance.voices ? Object.keys(instance.voices) : [],
+  )
+    .then((instance) => {
+      tts = instance;
+      self.postMessage({
+        type: 'ready',
+        voices: instance.voices ? Object.keys(instance.voices) : [],
+      });
+      return instance;
+    })
+    .catch((err) => {
+      loadingPromise = null;
+      throw err;
     });
-    return instance;
-  });
 
   return loadingPromise;
 }
@@ -40,6 +61,7 @@ async function ensureModel(): Promise<KokoroTTS> {
 self.addEventListener('message', async (event: MessageEvent) => {
   const data = event.data as
     | { type: 'init' }
+    | { type: 'cancel' }
     | {
         type: 'speak';
         id: number;
@@ -54,12 +76,29 @@ self.addEventListener('message', async (event: MessageEvent) => {
       return;
     }
 
+    if (data.type === 'cancel') {
+      latestRequestId = -1;
+      return;
+    }
+
     if (data.type === 'speak') {
+      latestRequestId = data.id;
       const model = await ensureModel();
+
+      // Skip stale requests superseded by a voice/speed/page switch while model loaded
+      if (data.id !== latestRequestId) return;
+
+      const selectedVoice = VERIFIED_VOICES.has(data.voice)
+        ? data.voice
+        : 'af_heart';
+      const clampedSpeed = Math.min(2.0, Math.max(0.5, Number(data.speed) || 1));
+
       const audio = await model.generate(data.text, {
-        voice: data.voice as never,
-        speed: data.speed,
+        voice: selectedVoice as never,
+        speed: clampedSpeed,
       });
+
+      if (data.id !== latestRequestId) return;
 
       const samples = new Float32Array(audio.audio);
       self.postMessage(
@@ -73,6 +112,7 @@ self.addEventListener('message', async (event: MessageEvent) => {
       );
     }
   } catch (err) {
+    if (data.type === 'speak' && data.id !== latestRequestId) return;
     self.postMessage({
       type: 'error',
       error: err instanceof Error ? err.message : 'Kokoro TTS worker error',

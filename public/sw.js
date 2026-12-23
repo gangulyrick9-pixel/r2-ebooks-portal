@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ebook-reader-v1';
+const CACHE_NAME = 'ebook-reader-v2';
 const APP_SHELL = ['/', '/read/', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -28,8 +28,16 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Only cache same-origin requests; let Supabase, R2, and HuggingFace pass through
-  if (url.origin !== self.location.origin) return;
+
+  // Never intercept cross-origin requests (HuggingFace ONNX models, Cloudflare R2, Supabase, etc.)
+  if (
+    url.origin !== self.location.origin ||
+    url.hostname.endsWith('huggingface.co') ||
+    url.hostname.endsWith('hf.co') ||
+    url.hostname.endsWith('r2.dev')
+  ) {
+    return;
+  }
 
   event.respondWith(
     caches.match(request).then((cached) => {

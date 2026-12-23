@@ -25,6 +25,20 @@ function buildUploadEndpoint(baseUrl: string): string {
   return trimmed.endsWith('/upload') ? trimmed : `${trimmed}/upload`;
 }
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    const details = (err as { details?: unknown }).details;
+    if (typeof msg === 'string' && msg) {
+      return typeof details === 'string' && details
+        ? `${msg} (${details})`
+        : msg;
+    }
+  }
+  return fallback;
+}
+
 export default function AdminPortalPage() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -62,9 +76,7 @@ export default function AdminPortalPage() {
       if (error) throw error;
       setBooks((data as Book[]) || []);
     } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : 'Failed to load books.'
-      );
+      setUploadError(getErrorMessage(err, 'Failed to load books.'));
     } finally {
       setBooksLoading(false);
     }
@@ -76,15 +88,34 @@ export default function AdminPortalPage() {
       return;
     }
 
+    let mounted = true;
     const supabase = getSupabaseClient();
 
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setAuthLoading(false);
-      if (data.session) {
-        fetchBooks();
+    async function initSession() {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (!mounted) return;
+        setSession(data.session);
+        if (data.session) {
+          fetchBooks();
+        }
+      } catch (err) {
+        if (mounted) {
+          setLoginError(
+            err instanceof Error
+              ? err.message
+              : 'Failed to connect to Supabase authentication.'
+          );
+        }
+      } finally {
+        if (mounted) {
+          setAuthLoading(false);
+        }
       }
-    });
+    }
+
+    initSession();
 
     const {
       data: { subscription },
@@ -98,6 +129,7 @@ export default function AdminPortalPage() {
     });
 
     return () => {
+      mounted = false;
       subscription.unsubscribe();
     };
   }, [fetchBooks]);
@@ -200,9 +232,7 @@ export default function AdminPortalPage() {
       (e.target as HTMLFormElement).reset();
       await fetchBooks();
     } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : 'Upload failed. Please try again.'
-      );
+      setUploadError(getErrorMessage(err, 'Upload failed. Please try again.'));
     } finally {
       setUploading(false);
     }
@@ -227,9 +257,7 @@ export default function AdminPortalPage() {
       if (error) throw error;
       setBooks((prev) => prev.filter((item) => item.id !== book.id));
     } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : 'Failed to delete book.'
-      );
+      setUploadError(getErrorMessage(err, 'Failed to delete book.'));
     } finally {
       setDeletingId(null);
     }
@@ -342,27 +370,27 @@ export default function AdminPortalPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#faf8f5]">
-      <header className="border-b border-stone-200 bg-white">
+    <div className="heritage-paper min-h-screen text-[#1E1B18]">
+      <header className="border-b border-[#B45309]/25 bg-[#FFFDF8]">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-amber-300">
+            <div className="flex h-9 w-9 items-center justify-center rounded-full border border-[#B45309]/60 bg-[#F8F4EA] text-[#B45309]">
               <BookOpen className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="font-serif text-xl font-semibold text-slate-900">
-                Library Admin
+              <h1 className="font-serif text-xl font-semibold text-[#1E1B18]">
+                Rick&apos;s Library Admin
               </h1>
-              <p className="text-xs text-slate-500">{session.user.email}</p>
+              <p className="text-xs text-[#7C2D12]/80">{session.user.email}</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleSignOut}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-stone-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#B45309]/35 bg-[#F8F4EA] px-3.5 py-2 text-xs font-medium text-[#1E1B18] hover:bg-[#EFE4CC]"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5 text-[#7C2D12]" />
             <span>Sign Out</span>
           </button>
         </div>

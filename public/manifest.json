@@ -1,11 +1,11 @@
 {
-  "name": "My Ebook Reader",
-  "short_name": "Ebook Reader",
-  "description": "Read digital editions and listen with in-browser AI narration.",
+  "name": "Rick's Library",
+  "short_name": "Rick's Library",
+  "description": "Timeless stories and audiobooks from the city of literature, brought to life with AI voice narration.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#faf8f5",
-  "theme_color": "#0f172a",
+  "background_color": "#F8F4EA",
+  "theme_color": "#7C2D12",
   "orientation": "portrait-primary",
   "icons": [
     {

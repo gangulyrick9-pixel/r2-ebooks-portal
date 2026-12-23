@@ -2,6 +2,7 @@
 
 import {
   Suspense,
+  type TouchEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -13,10 +14,8 @@ import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   Bookmark,
-  BookmarkCheck,
   ChevronLeft,
   ChevronRight,
-  Headphones,
   List,
   Loader2,
   Minus,
@@ -27,6 +26,7 @@ import {
   SkipForward,
   Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -49,43 +49,139 @@ interface ChapterItem {
   target: string | number;
 }
 
-const KOKORO_VOICES = [
-  { id: 'af_heart', label: 'Heart (US Female)' },
-  { id: 'af_bella', label: 'Bella (US Female)' },
-  { id: 'af_nicole', label: 'Nicole (US Female)' },
-  { id: 'af_sarah', label: 'Sarah (US Female)' },
-  { id: 'am_adam', label: 'Adam (US Male)' },
-  { id: 'am_michael', label: 'Michael (US Male)' },
-  { id: 'bf_emma', label: 'Emma (UK Female)' },
-  { id: 'bm_george', label: 'George (UK Male)' },
+interface PdfLineRect {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface VoiceOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  langPrefix: 'en-US' | 'en-GB';
+  gender: 'female' | 'male';
+  preferredNames: string[];
+  fallbackSlot: number;
+}
+
+const KOKORO_VOICES: VoiceOption[] = [
+  {
+    id: 'af_heart',
+    label: 'Heart (US Female)',
+    shortLabel: 'Heart',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['aria', 'ava', 'samantha', 'jenny', 'zira'],
+    fallbackSlot: 0,
+  },
+  {
+    id: 'af_bella',
+    label: 'Bella (US Female)',
+    shortLabel: 'Bella',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['jenny', 'emma', 'allison', 'zira', 'susan'],
+    fallbackSlot: 1,
+  },
+  {
+    id: 'af_nicole',
+    label: 'Nicole (US Female)',
+    shortLabel: 'Nicole',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['michelle', 'victoria', 'hazel', 'karen', 'eva'],
+    fallbackSlot: 2,
+  },
+  {
+    id: 'af_sky',
+    label: 'Sky (US Female)',
+    shortLabel: 'Sky',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['ana', 'siri', 'tess', 'moira', 'fiona'],
+    fallbackSlot: 3,
+  },
+  {
+    id: 'am_adam',
+    label: 'Adam (US Male)',
+    shortLabel: 'Adam',
+    langPrefix: 'en-US',
+    gender: 'male',
+    preferredNames: ['david', 'guy', 'alex', 'mark', 'andrew'],
+    fallbackSlot: 4,
+  },
+  {
+    id: 'am_michael',
+    label: 'Michael (US Male)',
+    shortLabel: 'Michael',
+    langPrefix: 'en-US',
+    gender: 'male',
+    preferredNames: ['mark', 'christopher', 'eric', 'brian', 'fred'],
+    fallbackSlot: 5,
+  },
+  {
+    id: 'bf_emma',
+    label: 'Emma (UK Female)',
+    shortLabel: 'Emma',
+    langPrefix: 'en-GB',
+    gender: 'female',
+    preferredNames: ['libby', 'sonia', 'hazel', 'serena', 'kate'],
+    fallbackSlot: 6,
+  },
+  {
+    id: 'bm_george',
+    label: 'George (UK Male)',
+    shortLabel: 'George',
+    langPrefix: 'en-GB',
+    gender: 'male',
+    preferredNames: ['george', 'ryan', 'daniel', 'oliver', 'arthur'],
+    fallbackSlot: 7,
+  },
 ];
 
-const PLAYBACK_SPEEDS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+const PLAYBACK_SPEEDS = [0.8, 1.0, 1.25, 1.5];
 
 const THEME_STYLES: Record<
   ReaderTheme,
-  { bg: string; surface: string; text: string; border: string; muted: string }
+  {
+    bg: string;
+    surface: string;
+    paper: string;
+    text: string;
+    border: string;
+    muted: string;
+    pillActive: string;
+  }
 > = {
   light: {
-    bg: 'bg-[#faf8f5]',
-    surface: 'bg-white',
-    text: 'text-slate-900',
-    border: 'border-stone-200',
-    muted: 'text-slate-500',
+    bg: 'bg-[#F8F4EA]',
+    surface: 'bg-[#FFFDF8]',
+    paper: 'bg-[#FFFDF8]',
+    text: 'text-[#1E1B18]',
+    border: 'border-[#B45309]/25',
+    muted: 'text-[#1E1B18]/60',
+    pillActive: 'bg-[#EFE4CC] text-[#7C2D12] font-semibold',
   },
   sepia: {
-    bg: 'bg-[#f4ecd8]',
-    surface: 'bg-[#fbf5e6]',
-    text: 'text-[#433422]',
-    border: 'border-[#dfd2b5]',
-    muted: 'text-[#7c6951]',
+    bg: 'bg-[#EFE3C8]',
+    surface: 'bg-[#F8EED8]',
+    paper: 'bg-[#FBF3E0]',
+    text: 'text-[#3B2A1A]',
+    border: 'border-[#B45309]/35',
+    muted: 'text-[#6E5338]',
+    pillActive: 'bg-[#DFCCA6] text-[#3B2A1A] font-semibold',
   },
   dark: {
-    bg: 'bg-[#111318]',
-    surface: 'bg-[#1a1d24]',
-    text: 'text-slate-100',
-    border: 'border-slate-800',
-    muted: 'text-slate-400',
+    bg: 'bg-[#141210]',
+    surface: 'bg-[#1E1B18]',
+    paper: 'bg-[#1E1B18]',
+    text: 'text-[#F5EFE2]',
+    border: 'border-[#B45309]/30',
+    muted: 'text-[#C8BFA9]',
+    pillActive: 'bg-[#7C2D12] text-[#F8F4EA] font-semibold',
   },
 };
 
@@ -96,6 +192,51 @@ function splitIntoSentences(rawText: string): string[] {
   return (matches || [normalized])
     .map((s) => s.trim())
     .filter((s) => s.length > 1);
+}
+
+/**
+ * Pick a distinct browser SpeechSynthesisVoice for a given Kokoro voice ID
+ * so changing voices in fallback mode produces noticeably different voices.
+ */
+function pickSystemVoice(
+  voiceId: string,
+  available: SpeechSynthesisVoice[]
+): SpeechSynthesisVoice | null {
+  if (!available.length) return null;
+  const spec = KOKORO_VOICES.find((v) => v.id === voiceId) || KOKORO_VOICES[0];
+
+  const englishVoices = available.filter((v) =>
+    v.lang.toLowerCase().startsWith('en')
+  );
+  const pool = englishVoices.length > 0 ? englishVoices : available;
+
+  // 1) Exact preferred name match (optionally matching region)
+  const regionPool = pool.filter((v) =>
+    v.lang.toLowerCase().startsWith(spec.langPrefix.toLowerCase())
+  );
+  const searchOrder = regionPool.length > 0 ? [regionPool, pool] : [pool];
+
+  for (const list of searchOrder) {
+    for (const hint of spec.preferredNames) {
+      const match = list.find((v) => v.name.toLowerCase().includes(hint));
+      if (match) return match;
+    }
+  }
+
+  // 2) Match gender keyword in voice name
+  const femaleHints = ['female', 'woman', 'samantha', 'zira', 'hazel', 'susan', 'aria', 'jenny'];
+  const maleHints = ['male', 'man', 'david', 'mark', 'george', 'daniel', 'guy', 'alex'];
+  const genderHints = spec.gender === 'female' ? femaleHints : maleHints;
+
+  const genderMatches = pool.filter((v) =>
+    genderHints.some((h) => v.name.toLowerCase().includes(h))
+  );
+  if (genderMatches.length > 0) {
+    return genderMatches[spec.fallbackSlot % genderMatches.length];
+  }
+
+  // 3) Deterministic spread across available English voices
+  return pool[spec.fallbackSlot % pool.length];
 }
 
 function ReaderContent() {
@@ -111,7 +252,7 @@ function ReaderContent() {
   const [theme, setTheme] = useState<ReaderTheme>('light');
   const [fontSize, setFontSize] = useState(18);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'chapters' | 'bookmarks'>('chapters');
+  const [drawerTab, setDrawerTab] = useState<'bookmarks' | 'chapters'>('bookmarks');
 
   // Navigation & position
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
@@ -120,10 +261,15 @@ function ReaderContent() {
   const [currentLocation, setCurrentLocation] = useState<string | number>('');
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotalPages, setPdfTotalPages] = useState(0);
+  const [scrubValue, setScrubValue] = useState<number | null>(null);
+  const [epubProgressPct, setEpubProgressPct] = useState(0);
 
-  // Sentences & AI Narration (Kokoro Web Worker)
+  // Extracted lines/sentences & live PDF coordinates
   const [sentences, setSentences] = useState<string[]>([]);
+  const [pdfLines, setPdfLines] = useState<PdfLineRect[]>([]);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(-1);
+
+  // Audio Narration (Kokoro Web Worker + SpeechSynthesis fallback)
   const [isNarrating, setIsNarrating] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [voice, setVoice] = useState('af_heart');
@@ -131,31 +277,50 @@ function ReaderContent() {
   const [modelProgress, setModelProgress] = useState<number | null>(null);
   const [modelStatus, setModelStatus] = useState('');
   const [modelReady, setModelReady] = useState(false);
-  const [audioPanelOpen, setAudioPanelOpen] = useState(false);
+  const [usingFallbackVoice, setUsingFallbackVoice] = useState(false);
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
 
-  // Refs for EPUB / PDF / Audio
+  // Refs
+  const pageFrameRef = useRef<HTMLDivElement | null>(null);
   const epubContainerRef = useRef<HTMLDivElement | null>(null);
   const epubRenditionRef = useRef<any>(null);
   const epubBookRef = useRef<any>(null);
+  const pdfWrapperRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<any>(null);
+  const pdfDprRef = useRef<number>(1);
   const workerRef = useRef<Worker | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const requestCounterRef = useRef(0);
   const isNarratingRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const useSpeechFallbackRef = useRef(false);
   const sentencesRef = useRef<string[]>([]);
+  const pdfLinesRef = useRef<PdfLineRect[]>([]);
   const activeIdxRef = useRef(-1);
   const voiceRef = useRef(voice);
   const speedRef = useRef(speed);
+  const systemVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const hasPlayedOpenAnimRef = useRef(false);
 
   useEffect(() => {
     isNarratingRef.current = isNarrating;
   }, [isNarrating]);
 
   useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
+
+  useEffect(() => {
     sentencesRef.current = sentences;
   }, [sentences]);
+
+  useEffect(() => {
+    pdfLinesRef.current = pdfLines;
+  }, [pdfLines]);
 
   useEffect(() => {
     activeIdxRef.current = activeSentenceIdx;
@@ -168,6 +333,51 @@ function ReaderContent() {
   useEffect(() => {
     speedRef.current = speed;
   }, [speed]);
+
+  useEffect(() => {
+    systemVoicesRef.current = systemVoices;
+  }, [systemVoices]);
+
+  // Preload available browser system voices for SpeechSynthesis fallback
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      const v = window.speechSynthesis.getVoices();
+      if (v.length > 0) setSystemVoices(v);
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+    };
+  }, []);
+
+  // Trigger lightweight CSS 3D page-turn animation on the page frame
+  const triggerPageAnim = useCallback(
+    (kind: 'open' | 'next' | 'prev') => {
+      const el = pageFrameRef.current;
+      if (!el) return;
+      el.classList.remove(
+        'animate-book-open',
+        'animate-page-next',
+        'animate-page-prev'
+      );
+      // Force reflow to restart animation smoothly
+      void el.offsetWidth;
+      if (kind === 'open') el.classList.add('animate-book-open');
+      else if (kind === 'next') el.classList.add('animate-page-next');
+      else el.classList.add('animate-page-prev');
+    },
+    []
+  );
+
+  // Play book-opening animation once loading completes
+  useEffect(() => {
+    if (!loading && book && !hasPlayedOpenAnimRef.current) {
+      hasPlayedOpenAnimRef.current = true;
+      setTimeout(() => triggerPageAnim('open'), 30);
+    }
+  }, [loading, book, triggerPageAnim]);
 
   // Load saved bookmarks for this book
   useEffect(() => {
@@ -182,7 +392,7 @@ function ReaderContent() {
     }
   }, [bookId]);
 
-  // Persist position helper
+  // Persist reading position helper
   const savePosition = useCallback(
     (location: string | number, label: string) => {
       if (!bookId || typeof window === 'undefined') return;
@@ -199,6 +409,42 @@ function ReaderContent() {
     },
     [bookId]
   );
+
+  // Draw antique-gold highlight rectangle directly on the PDF overlay canvas
+  useEffect(() => {
+    if (format !== 'pdf') return;
+    const overlay = pdfOverlayCanvasRef.current;
+    if (!overlay) return;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+    const line =
+      activeSentenceIdx >= 0 ? pdfLinesRef.current[activeSentenceIdx] : null;
+    if (!line) return;
+
+    const padX = 5 * pdfDprRef.current;
+    const padY = 2.5 * pdfDprRef.current;
+    const rx = Math.max(0, line.x - padX);
+    const ry = Math.max(0, line.y - padY);
+    const rw = Math.min(overlay.width - rx, line.width + padX * 2);
+    const rh = Math.min(overlay.height - ry, line.height + padY * 2);
+    const radius = 4 * pdfDprRef.current;
+
+    ctx.fillStyle = 'rgba(234, 179, 8, 0.32)';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(rx, ry, rw, rh, radius);
+    } else {
+      ctx.rect(rx, ry, rw, rh);
+    }
+    ctx.fill();
+
+    // Subtle brass-gold left indicator bar
+    ctx.fillStyle = 'rgba(180, 83, 9, 0.65)';
+    ctx.fillRect(rx, ry, 3 * pdfDprRef.current, rh);
+  }, [activeSentenceIdx, pdfLines, format]);
 
   // Extract sentences from active EPUB view
   const extractEpubSentences = useCallback(() => {
@@ -260,8 +506,8 @@ function ReaderContent() {
             range.setEnd(node, end);
             const mark = doc.createElement('mark');
             mark.setAttribute('data-kokoro-hl', 'true');
-            mark.style.backgroundColor = '#fde68a';
-            mark.style.color = '#0f172a';
+            mark.style.backgroundColor = 'rgba(234, 179, 8, 0.32)';
+            mark.style.color = 'inherit';
             mark.style.borderRadius = '3px';
             mark.style.padding = '0 2px';
             try {
@@ -279,33 +525,171 @@ function ReaderContent() {
     }
   }, [activeSentenceIdx, sentences, format]);
 
-  // Render PDF page onto canvas + extract sentences
+  // Render PDF page scaled to fit both width and height + extract line coordinates
   const renderPdfPage = useCallback(
     async (pageNum: number) => {
       const pdfDoc = pdfDocRef.current;
       const canvas = pdfCanvasRef.current;
-      if (!pdfDoc || !canvas) return;
+      const overlay = pdfOverlayCanvasRef.current;
+      const wrapper = pdfWrapperRef.current;
+      if (!pdfDoc || !canvas || !wrapper) return;
 
       const clamped = Math.max(1, Math.min(pageNum, pdfDoc.numPages));
       setPdfPage(clamped);
 
       const page = await pdfDoc.getPage(clamped);
-      const baseScale = (fontSize / 18) * 1.35;
-      const viewport = page.getViewport({ scale: baseScale });
+      const unscaledViewport = page.getViewport({ scale: 1 });
+
+      const availableWidth = Math.max(200, wrapper.clientWidth - 20);
+      const availableHeight = Math.max(200, wrapper.clientHeight - 20);
+
+      const fitScale = Math.min(
+        availableWidth / unscaledViewport.width,
+        availableHeight / unscaledViewport.height
+      );
+      const zoomMultiplier = fontSize / 18;
+      const dpr =
+        typeof window !== 'undefined'
+          ? Math.min(window.devicePixelRatio || 1, 2)
+          : 1;
+      pdfDprRef.current = dpr;
+
+      const renderViewport = page.getViewport({
+        scale: fitScale * zoomMultiplier * dpr,
+      });
 
       const context = canvas.getContext('2d');
       if (!context) return;
 
-      canvas.height = viewport.height;
-      canvas.width = viewport.width;
+      const pixelW = Math.floor(renderViewport.width);
+      const pixelH = Math.floor(renderViewport.height);
+      const cssW = `${Math.floor(pixelW / dpr)}px`;
+      const cssH = `${Math.floor(pixelH / dpr)}px`;
 
-      await page.render({ canvasContext: context, viewport }).promise;
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+      canvas.style.width = cssW;
+      canvas.style.height = cssH;
 
+      if (overlay) {
+        overlay.width = pixelW;
+        overlay.height = pixelH;
+        overlay.style.width = cssW;
+        overlay.style.height = cssH;
+        const oCtx = overlay.getContext('2d');
+        oCtx?.clearRect(0, 0, pixelW, pixelH);
+      }
+
+      await page.render({ canvasContext: context, viewport: renderViewport })
+        .promise;
+
+      // Extract text items with exact canvas bounding boxes grouped into lines
+      const pdfjsLib = await import('pdfjs-dist');
       const textContent = await page.getTextContent();
-      const pageText = (textContent.items as Array<{ str?: string }>)
-        .map((item) => item.str || '')
-        .join(' ');
-      setSentences(splitIntoSentences(pageText));
+
+      interface RawPiece {
+        str: string;
+        x: number;
+        yTop: number;
+        baselineY: number;
+        width: number;
+        height: number;
+      }
+
+      const pieces: RawPiece[] = [];
+      for (const item of textContent.items as Array<{
+        str?: string;
+        transform?: number[];
+        width?: number;
+        height?: number;
+      }>) {
+        if (!item.str || !item.str.trim() || !item.transform) continue;
+        const tx = pdfjsLib.Util.transform(
+          renderViewport.transform,
+          item.transform
+        );
+        const fontHeight = Math.max(
+          8 * dpr,
+          Math.hypot(tx[2], tx[3]) || (item.height || 12) * renderViewport.scale
+        );
+        const itemWidth = Math.max(
+          2,
+          (item.width || 0) * renderViewport.scale
+        );
+        const x = tx[4];
+        const baselineY = tx[5];
+        const yTop = baselineY - fontHeight * 0.85;
+
+        pieces.push({
+          str: item.str,
+          x,
+          yTop,
+          baselineY,
+          width: itemWidth,
+          height: fontHeight,
+        });
+      }
+
+      // Sort top-to-bottom, then left-to-right
+      pieces.sort((a, b) => {
+        if (Math.abs(a.baselineY - b.baselineY) > Math.max(6 * dpr, a.height * 0.45)) {
+          return a.baselineY - b.baselineY;
+        }
+        return a.x - b.x;
+      });
+
+      const groupedLines: Array<{
+        baselineY: number;
+        minX: number;
+        minY: number;
+        maxX: number;
+        maxY: number;
+        parts: Array<{ x: number; str: string }>;
+      }> = [];
+
+      for (const p of pieces) {
+        const last = groupedLines[groupedLines.length - 1];
+        const threshold = Math.max(6 * dpr, p.height * 0.55);
+        if (last && Math.abs(p.baselineY - last.baselineY) <= threshold) {
+          last.parts.push({ x: p.x, str: p.str });
+          last.minX = Math.min(last.minX, p.x);
+          last.minY = Math.min(last.minY, p.yTop);
+          last.maxX = Math.max(last.maxX, p.x + p.width);
+          last.maxY = Math.max(last.maxY, p.yTop + p.height);
+        } else {
+          groupedLines.push({
+            baselineY: p.baselineY,
+            minX: p.x,
+            minY: p.yTop,
+            maxX: p.x + p.width,
+            maxY: p.yTop + p.height,
+            parts: [{ x: p.x, str: p.str }],
+          });
+        }
+      }
+
+      const extractedLines: PdfLineRect[] = groupedLines
+        .map((g) => {
+          g.parts.sort((a, b) => a.x - b.x);
+          const text = g.parts
+            .map((part) => part.str.trim())
+            .filter(Boolean)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          return {
+            text,
+            x: g.minX,
+            y: g.minY,
+            width: Math.max(10, g.maxX - g.minX),
+            height: Math.max(10 * dpr, g.maxY - g.minY),
+          };
+        })
+        .filter((line) => line.text.length > 0);
+
+      pdfLinesRef.current = extractedLines;
+      setPdfLines(extractedLines);
+      setSentences(extractedLines.map((l) => l.text));
 
       savePosition(clamped, `Page ${clamped} of ${pdfDoc.numPages}`);
     },
@@ -404,39 +788,53 @@ function ReaderContent() {
 
             rendition.themes.register('light', {
               body: {
-                background: '#ffffff',
-                color: '#0f172a',
-                'line-height': '1.7',
+                background: '#FFFDF8',
+                color: '#1E1B18',
+                'line-height': '1.75',
               },
             });
             rendition.themes.register('sepia', {
               body: {
-                background: '#fbf5e6',
-                color: '#433422',
-                'line-height': '1.7',
+                background: '#FBF3E0',
+                color: '#3B2A1A',
+                'line-height': '1.75',
               },
             });
             rendition.themes.register('dark', {
               body: {
-                background: '#1a1d24',
-                color: '#e2e8f0',
-                'line-height': '1.7',
+                background: '#1E1B18',
+                color: '#F5EFE2',
+                'line-height': '1.75',
               },
             });
             rendition.themes.select(theme);
             rendition.themes.fontSize(`${fontSize}px`);
 
-            rendition.on('relocated', (location: { start?: { cfi?: string; displayed?: { page?: number; total?: number } } }) => {
-              const cfi = location?.start?.cfi;
-              const page = location?.start?.displayed?.page;
-              const total = location?.start?.displayed?.total;
-              if (cfi) {
-                const label =
-                  page && total ? `Page ${page} of ${total}` : 'Reading';
-                savePosition(cfi, label);
+            rendition.on(
+              'relocated',
+              (location: {
+                start?: {
+                  cfi?: string;
+                  percentage?: number;
+                  displayed?: { page?: number; total?: number };
+                };
+              }) => {
+                const cfi = location?.start?.cfi;
+                const page = location?.start?.displayed?.page;
+                const total = location?.start?.displayed?.total;
+                if (typeof location?.start?.percentage === 'number') {
+                  setEpubProgressPct(
+                    Math.round(location.start.percentage * 100)
+                  );
+                }
+                if (cfi) {
+                  const label =
+                    page && total ? `Page ${page} of ${total}` : 'Reading';
+                  savePosition(cfi, label);
+                }
+                extractEpubSentences();
               }
-              extractEpubSentences();
-            });
+            );
 
             const nav = await epubBook.loaded.navigation;
             if (nav?.toc) {
@@ -446,6 +844,13 @@ function ReaderContent() {
                   target: item.href,
                 }))
               );
+            }
+
+            await epubBook.ready;
+            try {
+              await epubBook.locations.generate(1200);
+            } catch {
+              // Ignore optional location generation errors
             }
 
             const startTarget =
@@ -487,30 +892,27 @@ function ReaderContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme, fontSize]);
 
-  // Navigation handlers
-  const handlePrevPage = useCallback(() => {
-    if (format === 'epub' && epubRenditionRef.current) {
-      epubRenditionRef.current.prev();
-    } else if (format === 'pdf' && pdfPage > 1) {
-      renderPdfPage(pdfPage - 1);
-    }
+  // Re-fit PDF page on window resize
+  useEffect(() => {
+    if (format !== 'pdf' || !pdfDocRef.current) return;
+    const handleResize = () => {
+      renderPdfPage(pdfPage);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
   }, [format, pdfPage, renderPdfPage]);
 
-  const handleNextPage = useCallback(() => {
-    if (format === 'epub' && epubRenditionRef.current) {
-      epubRenditionRef.current.next();
-    } else if (format === 'pdf' && pdfPage < pdfTotalPages) {
-      renderPdfPage(pdfPage + 1);
-    }
-  }, [format, pdfPage, pdfTotalPages, renderPdfPage]);
-
-  // Stop audio playback cleanly
+  // Stop audio playback cleanly (Kokoro + SpeechSynthesis fallback)
   const stopAudio = useCallback(() => {
     isNarratingRef.current = false;
+    isPausedRef.current = false;
     setIsNarrating(false);
     setIsPaused(false);
     setActiveSentenceIdx(-1);
     requestCounterRef.current += 1;
+
+    workerRef.current?.postMessage({ type: 'cancel' });
+
     if (activeSourceRef.current) {
       try {
         activeSourceRef.current.onended = null;
@@ -520,104 +922,330 @@ function ReaderContent() {
       }
       activeSourceRef.current = null;
     }
-    if ('mediaSession' in navigator) {
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'none';
     }
   }, []);
 
-  // Request a specific sentence from the Kokoro Web Worker
-  const speakSentenceAt = useCallback((idx: number) => {
-    const list = sentencesRef.current;
-    if (idx < 0 || idx >= list.length) {
-      stopAudio();
-      return;
+  // Navigation handlers with 3D page-turn animation
+  const handlePrevPage = useCallback(() => {
+    if (isNarratingRef.current) stopAudio();
+    if (format === 'epub' && epubRenditionRef.current) {
+      triggerPageAnim('prev');
+      epubRenditionRef.current.prev();
+    } else if (format === 'pdf' && pdfPage > 1) {
+      triggerPageAnim('prev');
+      renderPdfPage(pdfPage - 1);
+    }
+  }, [format, pdfPage, renderPdfPage, stopAudio, triggerPageAnim]);
+
+  const handleNextPage = useCallback(() => {
+    if (isNarratingRef.current) stopAudio();
+    if (format === 'epub' && epubRenditionRef.current) {
+      triggerPageAnim('next');
+      epubRenditionRef.current.next();
+    } else if (format === 'pdf' && pdfPage < pdfTotalPages) {
+      triggerPageAnim('next');
+      renderPdfPage(pdfPage + 1);
+    }
+  }, [format, pdfPage, pdfTotalPages, renderPdfPage, stopAudio, triggerPageAnim]);
+
+  // Global keyboard arrow & PageUp/PageDown navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault();
+        handleNextPage();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        handlePrevPage();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleNextPage, handlePrevPage]);
+
+  // Touch swipe handlers (min 50px horizontal threshold)
+  function handleTouchStart(e: TouchEvent<HTMLDivElement>) {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchEnd(e: TouchEvent<HTMLDivElement>) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start) return;
+
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+
+    if (Math.abs(deltaX) >= 50 && Math.abs(deltaX) > Math.abs(deltaY)) {
+      if (deltaX < 0) {
+        handleNextPage();
+      } else {
+        handlePrevPage();
+      }
+    }
+  }
+
+  // Cancel current audio buffer / utterance without resetting narration mode (used for live voice/speed switch)
+  const cancelCurrentUtterance = useCallback(() => {
+    requestCounterRef.current += 1;
+    workerRef.current?.postMessage({ type: 'cancel' });
+
+    if (activeSourceRef.current) {
+      try {
+        activeSourceRef.current.onended = null;
+        activeSourceRef.current.stop();
+      } catch {
+        // Ignore already stopped source
+      }
+      activeSourceRef.current = null;
     }
 
-    if (!workerRef.current) {
-      const worker = new Worker(
-        new URL('../../workers/kokoro.worker.ts', import.meta.url),
-        { type: 'module' }
-      );
-      workerRef.current = worker;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
 
-      worker.onmessage = async (event: MessageEvent) => {
-        const msg = event.data as
-          | { type: 'progress'; progress: number; status: string; file: string }
-          | { type: 'ready' }
-          | {
-              type: 'audio';
-              id: number;
-              samples: Float32Array;
-              sampleRate: number;
-            }
-          | { type: 'error'; error: string };
+  // Browser SpeechSynthesis fallback using distinct mapped system voices
+  const speakWithBrowserSpeech = useCallback(
+    (idx: number) => {
+      const list = sentencesRef.current;
+      if (
+        idx < 0 ||
+        idx >= list.length ||
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window)
+      ) {
+        stopAudio();
+        return;
+      }
 
-        if (msg.type === 'progress') {
-          setModelProgress(Math.round(msg.progress));
-          setModelStatus(msg.file ? `Caching ${msg.file}...` : msg.status);
-        } else if (msg.type === 'ready') {
-          setModelReady(true);
-          setModelProgress(null);
-          setModelStatus('');
-        } else if (msg.type === 'error') {
-          setModelStatus(msg.error);
+      window.speechSynthesis.cancel();
+      setActiveSentenceIdx(idx);
+      activeIdxRef.current = idx;
+      const reqId = ++requestCounterRef.current;
+
+      const utterance = new SpeechSynthesisUtterance(list[idx]);
+      const available =
+        systemVoicesRef.current.length > 0
+          ? systemVoicesRef.current
+          : window.speechSynthesis.getVoices();
+      const chosen = pickSystemVoice(voiceRef.current, available);
+      if (chosen) {
+        utterance.voice = chosen;
+        utterance.lang = chosen.lang;
+      }
+      utterance.rate = speedRef.current;
+
+      utterance.onend = () => {
+        if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+          return;
+        }
+        const nextIdx = activeIdxRef.current + 1;
+        if (nextIdx < sentencesRef.current.length) {
+          speakWithBrowserSpeech(nextIdx);
+        } else {
           stopAudio();
-        } else if (msg.type === 'audio') {
-          if (
-            msg.id !== requestCounterRef.current ||
-            !isNarratingRef.current
-          ) {
-            return;
-          }
+        }
+      };
+      utterance.onerror = (ev) => {
+        if (
+          ev.error !== 'interrupted' &&
+          ev.error !== 'canceled' &&
+          reqId === requestCounterRef.current
+        ) {
+          stopAudio();
+        }
+      };
+      window.speechSynthesis.speak(utterance);
+    },
+    [stopAudio]
+  );
 
-          if (!audioCtxRef.current) {
-            audioCtxRef.current = new AudioContext();
-          }
-          const ctx = audioCtxRef.current;
-          if (ctx.state === 'suspended') {
-            await ctx.resume();
-          }
+  // Request a specific line/sentence from Kokoro Web Worker (with automatic fallback)
+  const speakSentenceAt = useCallback(
+    (idx: number) => {
+      const list = sentencesRef.current;
+      if (idx < 0 || idx >= list.length) {
+        stopAudio();
+        return;
+      }
 
-          const buffer = ctx.createBuffer(1, msg.samples.length, msg.sampleRate);
-          buffer.copyToChannel(new Float32Array(msg.samples), 0);
+      if (useSpeechFallbackRef.current) {
+        speakWithBrowserSpeech(idx);
+        return;
+      }
 
-          const source = ctx.createBufferSource();
-          source.buffer = buffer;
-          source.connect(ctx.destination);
-          activeSourceRef.current = source;
+      if (!workerRef.current) {
+        try {
+          const worker = new Worker(
+            new URL('../../workers/kokoro.worker.ts', import.meta.url),
+            { type: 'module' }
+          );
+          workerRef.current = worker;
 
-          source.onended = () => {
-            if (!isNarratingRef.current) return;
-            const nextIdx = activeIdxRef.current + 1;
-            if (nextIdx < sentencesRef.current.length) {
-              speakSentenceAt(nextIdx);
-            } else {
-              stopAudio();
+          worker.onerror = () => {
+            useSpeechFallbackRef.current = true;
+            setUsingFallbackVoice(true);
+            setModelProgress(null);
+            setModelStatus('Using browser voice (Kokoro unavailable)');
+            if (isNarratingRef.current && !isPausedRef.current) {
+              speakWithBrowserSpeech(Math.max(0, activeIdxRef.current));
             }
           };
 
-          source.start();
-        }
-      };
-    }
+          worker.onmessage = async (event: MessageEvent) => {
+            const msg = event.data as
+              | {
+                  type: 'progress';
+                  progress: number;
+                  status: string;
+                  file: string;
+                }
+              | { type: 'ready' }
+              | {
+                  type: 'audio';
+                  id: number;
+                  samples: Float32Array;
+                  sampleRate: number;
+                }
+              | { type: 'error'; error: string };
 
-    setActiveSentenceIdx(idx);
-    activeIdxRef.current = idx;
-    const reqId = ++requestCounterRef.current;
-    workerRef.current.postMessage({
-      type: 'speak',
-      id: reqId,
-      text: list[idx],
-      voice: voiceRef.current,
-      speed: speedRef.current,
-    });
-  }, [stopAudio]);
+            if (msg.type === 'progress') {
+              setModelProgress(Math.round(msg.progress));
+              setModelStatus(
+                msg.file ? `Caching ${msg.file}...` : msg.status
+              );
+            } else if (msg.type === 'ready') {
+              setModelReady(true);
+              setModelProgress(null);
+              setModelStatus('');
+            } else if (msg.type === 'error') {
+              useSpeechFallbackRef.current = true;
+              setUsingFallbackVoice(true);
+              setModelProgress(null);
+              setModelStatus('Using built-in browser voice');
+              if (isNarratingRef.current && !isPausedRef.current) {
+                speakWithBrowserSpeech(Math.max(0, activeIdxRef.current));
+              }
+            } else if (msg.type === 'audio') {
+              if (
+                msg.id !== requestCounterRef.current ||
+                !isNarratingRef.current ||
+                isPausedRef.current
+              ) {
+                return;
+              }
+
+              if (!audioCtxRef.current) {
+                audioCtxRef.current = new AudioContext();
+              }
+              const ctx = audioCtxRef.current;
+              if (ctx.state === 'suspended') {
+                await ctx.resume();
+              }
+
+              const buffer = ctx.createBuffer(
+                1,
+                msg.samples.length,
+                msg.sampleRate
+              );
+              buffer.copyToChannel(new Float32Array(msg.samples), 0);
+
+              const source = ctx.createBufferSource();
+              source.buffer = buffer;
+              source.connect(ctx.destination);
+              activeSourceRef.current = source;
+
+              source.onended = () => {
+                if (!isNarratingRef.current || msg.id !== requestCounterRef.current) {
+                  return;
+                }
+                const nextIdx = activeIdxRef.current + 1;
+                if (nextIdx < sentencesRef.current.length) {
+                  speakSentenceAt(nextIdx);
+                } else {
+                  stopAudio();
+                }
+              };
+
+              source.start();
+            }
+          };
+        } catch {
+          useSpeechFallbackRef.current = true;
+          setUsingFallbackVoice(true);
+          setModelStatus('Using built-in browser voice');
+          speakWithBrowserSpeech(idx);
+          return;
+        }
+      }
+
+      cancelCurrentUtterance();
+      setActiveSentenceIdx(idx);
+      activeIdxRef.current = idx;
+      const reqId = ++requestCounterRef.current;
+      workerRef.current.postMessage({
+        type: 'speak',
+        id: reqId,
+        text: list[idx],
+        voice: voiceRef.current,
+        speed: speedRef.current,
+      });
+    },
+    [cancelCurrentUtterance, speakWithBrowserSpeech, stopAudio]
+  );
+
+  // Immediately restart current sentence with newly selected voice
+  function handleVoiceChange(nextVoice: string) {
+    setVoice(nextVoice);
+    voiceRef.current = nextVoice;
+
+    if (isNarratingRef.current && !isPausedRef.current) {
+      cancelCurrentUtterance();
+      const resumeIdx = Math.max(0, activeIdxRef.current);
+      speakSentenceAt(resumeIdx);
+    }
+  }
+
+  // Immediately restart current sentence with newly selected speed
+  function handleSpeedChange(nextSpeed: number) {
+    setSpeed(nextSpeed);
+    speedRef.current = nextSpeed;
+
+    if (isNarratingRef.current && !isPausedRef.current) {
+      cancelCurrentUtterance();
+      const resumeIdx = Math.max(0, activeIdxRef.current);
+      speakSentenceAt(resumeIdx);
+    }
+  }
 
   const handlePlayPause = useCallback(async () => {
-    setAudioPanelOpen(true);
     if (!isNarrating) {
       if (sentencesRef.current.length === 0) return;
       isNarratingRef.current = true;
+      isPausedRef.current = false;
       setIsNarrating(true);
       setIsPaused(false);
       if ('mediaSession' in navigator) {
@@ -627,16 +1255,37 @@ function ReaderContent() {
       return;
     }
 
-    if (audioCtxRef.current) {
+    if (useSpeechFallbackRef.current && 'speechSynthesis' in window) {
       if (isPaused) {
-        await audioCtxRef.current.resume();
+        isPausedRef.current = false;
         setIsPaused(false);
+        window.speechSynthesis.resume();
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'playing';
         }
       } else {
-        await audioCtxRef.current.suspend();
+        isPausedRef.current = true;
         setIsPaused(true);
+        window.speechSynthesis.pause();
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'paused';
+        }
+      }
+      return;
+    }
+
+    if (audioCtxRef.current) {
+      if (isPaused) {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        await audioCtxRef.current.resume();
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'playing';
+        }
+      } else {
+        isPausedRef.current = true;
+        setIsPaused(true);
+        await audioCtxRef.current.suspend();
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'paused';
         }
@@ -646,14 +1295,18 @@ function ReaderContent() {
 
   // Configure Media Session API for lock-screen controls
   useEffect(() => {
-    if (!book || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+    if (
+      !book ||
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator)
+    ) {
       return;
     }
 
     navigator.mediaSession.metadata = new MediaMetadata({
       title: book.title,
       artist: book.author,
-      album: 'Meridian Library',
+      album: "Rick's Library",
       artwork: book.cover_url
         ? [{ src: book.cover_url, sizes: '512x512', type: 'image/jpeg' }]
         : [],
@@ -685,25 +1338,28 @@ function ReaderContent() {
     };
   }, [stopAudio]);
 
-  // Bookmark handlers
+  // Bookmark toggle (ribbon bookmark button)
   const isCurrentBookmarked = useMemo(
     () => bookmarks.some((b) => b.location === currentLocation),
     [bookmarks, currentLocation]
   );
 
-  function handleAddBookmark() {
+  function handleToggleBookmark() {
     if (!bookId || !currentLocation) return;
-    if (isCurrentBookmarked) return;
-
-    const next: SavedBookmark[] = [
-      {
-        id: crypto.randomUUID(),
-        label: currentLabel || `Bookmark`,
-        location: currentLocation,
-        createdAt: new Date().toLocaleDateString(),
-      },
-      ...bookmarks,
-    ];
+    let next: SavedBookmark[];
+    if (isCurrentBookmarked) {
+      next = bookmarks.filter((b) => b.location !== currentLocation);
+    } else {
+      next = [
+        {
+          id: crypto.randomUUID(),
+          label: currentLabel || 'Bookmark',
+          location: currentLocation,
+          createdAt: new Date().toLocaleDateString(),
+        },
+        ...bookmarks,
+      ];
+    }
     setBookmarks(next);
     localStorage.setItem(`reader_bookmarks_${bookId}`, JSON.stringify(next));
   }
@@ -716,37 +1372,80 @@ function ReaderContent() {
   }
 
   function handleJumpTo(target: string | number) {
-    if (format === 'epub' && epubRenditionRef.current && typeof target === 'string') {
+    if (isNarratingRef.current) stopAudio();
+    if (
+      format === 'epub' &&
+      epubRenditionRef.current &&
+      typeof target === 'string'
+    ) {
+      triggerPageAnim('next');
       epubRenditionRef.current.display(target);
     } else if (format === 'pdf' && typeof target === 'number') {
+      triggerPageAnim(target >= pdfPage ? 'next' : 'prev');
       renderPdfPage(target);
     }
     setDrawerOpen(false);
   }
 
+  // Handle progress slider scrub commit
+  function handleScrubCommit(value: number) {
+    setScrubValue(null);
+    if (isNarratingRef.current) stopAudio();
+    if (format === 'pdf') {
+      triggerPageAnim(value >= pdfPage ? 'next' : 'prev');
+      renderPdfPage(value);
+    } else if (format === 'epub' && epubBookRef.current && epubRenditionRef.current) {
+      const pct = value / 100;
+      const cfi = epubBookRef.current.locations?.cfiFromPercentage?.(pct);
+      if (cfi) {
+        triggerPageAnim(value >= epubProgressPct ? 'next' : 'prev');
+        epubRenditionRef.current.display(cfi);
+      }
+    }
+  }
+
+  const sliderMax = format === 'pdf' ? Math.max(1, pdfTotalPages) : 100;
+  const sliderMin = format === 'pdf' ? 1 : 0;
+  const sliderCurrent =
+    scrubValue !== null
+      ? scrubValue
+      : format === 'pdf'
+      ? pdfPage
+      : epubProgressPct;
+  const sliderPct =
+    sliderMax > sliderMin
+      ? ((sliderCurrent - sliderMin) / (sliderMax - sliderMin)) * 100
+      : 0;
+  const sliderText =
+    format === 'pdf'
+      ? `${sliderCurrent} of ${pdfTotalPages}`
+      : `${sliderCurrent}%`;
+
   const palette = THEME_STYLES[theme];
 
   if (loading) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#faf8f5] text-slate-700">
-        <Loader2 className="h-8 w-8 animate-spin" />
-        <p className="mt-3 text-sm font-medium">Streaming book from R2...</p>
+      <div className="heritage-paper flex h-[100dvh] flex-col items-center justify-center text-[#1E1B18]">
+        <Loader2 className="h-8 w-8 animate-spin text-[#7C2D12]" />
+        <p className="mt-3 font-display text-lg italic">
+          Opening volume from Rick&apos;s Library...
+        </p>
       </div>
     );
   }
 
   if (error || !book) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#faf8f5] p-6 text-center">
-        <p className="text-base font-semibold text-red-700">
+      <div className="heritage-paper flex h-[100dvh] flex-col items-center justify-center p-6 text-center">
+        <p className="font-serif text-base font-semibold text-[#7C2D12]">
           {error || 'Book could not be loaded.'}
         </p>
         <Link
           href="/"
-          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[#7C2D12] px-4 py-2 text-sm font-medium text-[#F8F4EA]"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Back to Library</span>
+          <span>Back to Rick&apos;s Library</span>
         </Link>
       </div>
     );
@@ -755,22 +1454,40 @@ function ReaderContent() {
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
-      className={`flex h-screen flex-col select-none transition-colors duration-200 ${palette.bg} ${palette.text}`}
+      className={`relative flex h-[100dvh] flex-col overflow-hidden select-none transition-colors duration-200 ${palette.bg} ${palette.text}`}
     >
-      {/* Top Reader Toolbar */}
-      <header
-        className={`flex items-center justify-between border-b px-3 py-2.5 sm:px-5 ${palette.surface} ${palette.border}`}
+      {/* Subtle heritage arch line watermark behind reader */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 1200 600"
+        preserveAspectRatio="xMidYMid slice"
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.04]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <path d="M-10 600 V180 C-10 90, 120 70, 175 190 V600" />
+        <path d="M1210 600 V180 C1210 90, 1080 70, 1025 190 V600" />
+        <rect x="1080" y="120" width="90" height="440" />
+        <line x1="1080" y1="200" x2="1170" y2="200" />
+        <line x1="1080" y1="280" x2="1170" y2="280" />
+        <line x1="1080" y1="360" x2="1170" y2="360" />
+      </svg>
+
+      {/* Top Reader Toolbar with Hanging Gold Ribbon Bookmark */}
+      <header
+        className={`relative z-20 flex shrink-0 items-center justify-between border-b px-3 py-2 sm:px-5 ${palette.surface} ${palette.border}`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
           <Link
             href="/"
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-black/5"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium hover:bg-black/5"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4 text-[#7C2D12]" />
             <span className="hidden sm:inline">Library</span>
           </Link>
           <div className="min-w-0">
-            <h1 className="truncate font-serif text-sm font-semibold sm:text-base">
+            <h1 className="truncate font-serif text-sm font-semibold uppercase tracking-[0.04em] sm:text-base">
               {book.title}
             </h1>
             <p className={`truncate text-[11px] ${palette.muted}`}>
@@ -779,18 +1496,16 @@ function ReaderContent() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* Theme switcher */}
-          <div className="hidden items-center gap-1 rounded-lg border border-black/10 p-0.5 sm:flex">
+        <div className="flex items-center gap-1.5 pr-11 sm:gap-2 sm:pr-14">
+          {/* Theme Switcher */}
+          <div className="hidden items-center gap-0.5 rounded-lg border border-[#B45309]/25 bg-black/[0.03] p-0.5 sm:flex">
             {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setTheme(t)}
-                className={`rounded-md px-2 py-1 text-[11px] font-medium capitalize ${
-                  theme === t
-                    ? 'bg-slate-900 text-white'
-                    : 'hover:bg-black/5'
+                className={`rounded-md px-2.5 py-1 text-[11px] capitalize transition-colors ${
+                  theme === t ? palette.pillActive : 'hover:bg-black/5'
                 }`}
               >
                 {t}
@@ -798,8 +1513,8 @@ function ReaderContent() {
             ))}
           </div>
 
-          {/* Font size */}
-          <div className="flex items-center gap-1 rounded-lg border border-black/10 px-1.5 py-0.5">
+          {/* Font size / PDF zoom */}
+          <div className="flex items-center gap-1 rounded-lg border border-[#B45309]/25 px-1.5 py-0.5">
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(14, s - 2))}
@@ -808,7 +1523,7 @@ function ReaderContent() {
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <span className="w-7 text-center text-[11px] font-medium">
+            <span className="w-6 text-center text-[11px] font-medium">
               {fontSize}
             </span>
             <button
@@ -821,241 +1536,313 @@ function ReaderContent() {
             </button>
           </div>
 
-          {/* Bookmark Page */}
+          {/* Bookmark Drawer Button with Red Count Badge */}
           <button
             type="button"
-            onClick={handleAddBookmark}
-            aria-label="Bookmark current page"
-            className="inline-flex items-center gap-1 rounded-lg border border-black/10 px-2.5 py-1.5 text-xs font-medium hover:bg-black/5"
+            onClick={() => {
+              setDrawerTab('bookmarks');
+              setDrawerOpen(true);
+            }}
+            aria-label="Open saved bookmarks"
+            className="relative rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
           >
-            {isCurrentBookmarked ? (
-              <BookmarkCheck className="h-4 w-4 text-amber-500" />
-            ) : (
-              <Bookmark className="h-4 w-4" />
+            <Bookmark className="h-4 w-4 text-[#7C2D12]" />
+            {bookmarks.length > 0 && (
+              <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#991B1B] px-1 text-[9px] font-bold text-white shadow-sm">
+                {bookmarks.length}
+              </span>
             )}
-            <span className="hidden md:inline">Bookmark</span>
           </button>
 
-          {/* AI Narration Toggle */}
+          {/* Chapters Drawer Button */}
           <button
             type="button"
-            onClick={() => setAudioPanelOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-              isNarrating || audioPanelOpen
-                ? 'bg-amber-400 text-slate-950'
-                : 'bg-slate-900 text-white'
-            }`}
-          >
-            <Headphones className="h-4 w-4" />
-            <span className="hidden sm:inline">AI Listen</span>
-          </button>
-
-          {/* Chapters & Bookmarks Drawer */}
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            aria-label="Open chapters and bookmarks"
-            className="rounded-lg border border-black/10 p-1.5 hover:bg-black/5"
+            onClick={() => {
+              setDrawerTab('chapters');
+              setDrawerOpen(true);
+            }}
+            aria-label="Open chapters"
+            className="rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
           >
             <List className="h-4 w-4" />
           </button>
         </div>
+
+        {/* Hanging Ribbon Bookmark Toggle (Top-Right Edge, fills antique gold #B45309 when saved) */}
+        <button
+          type="button"
+          onClick={handleToggleBookmark}
+          title={
+            isCurrentBookmarked
+              ? 'Remove bookmark from this page'
+              : 'Bookmark this page'
+          }
+          aria-label={
+            isCurrentBookmarked ? 'Remove page bookmark' : 'Bookmark this page'
+          }
+          className={`ribbon-clip absolute right-3 top-0 z-30 flex h-14 w-8 items-start justify-center pt-2 transition-all duration-200 sm:right-5 sm:h-16 sm:w-9 ${
+            isCurrentBookmarked
+              ? 'bg-[#B45309] text-[#FEF3C7] shadow-md'
+              : 'border-x border-[#B45309]/35 bg-[#EFE4CC]/95 text-[#7C2D12]/60 hover:bg-[#B45309]/20'
+          }`}
+        >
+          <Bookmark
+            className={`h-3.5 w-3.5 ${
+              isCurrentBookmarked ? 'fill-current' : ''
+            }`}
+          />
+        </button>
       </header>
 
-      {/* Main Reader Viewport */}
-      <div className="relative flex flex-1 overflow-hidden">
+      {/* Main 3D Perspective Book Viewport (no inner scrollbar) */}
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="reader-stage relative z-10 flex min-h-0 flex-1 items-stretch overflow-hidden"
+      >
         <button
           type="button"
           onClick={handlePrevPage}
           aria-label="Previous page"
-          className="z-10 flex w-10 shrink-0 items-center justify-center opacity-50 transition-opacity hover:opacity-100 sm:w-14"
+          className="z-10 hidden w-12 shrink-0 items-center justify-center opacity-45 transition-opacity hover:opacity-100 sm:flex"
         >
-          <ChevronLeft className="h-6 w-6" />
+          <ChevronLeft className="h-6 w-6 text-[#7C2D12]" />
         </button>
 
-        <div className="relative flex flex-1 items-center justify-center overflow-auto py-4">
-          {format === 'epub' ? (
-            <div
-              ref={epubContainerRef}
-              className={`h-full w-full max-w-3xl overflow-hidden rounded-xl border shadow-sm ${palette.surface} ${palette.border}`}
-            />
-          ) : (
-            <div className="flex max-h-full max-w-full items-start justify-center overflow-auto p-2">
-              <canvas
-                ref={pdfCanvasRef}
-                className={`rounded-lg shadow-md ${
-                  theme === 'dark'
-                    ? 'invert hue-rotate-180'
-                    : theme === 'sepia'
-                    ? 'sepia-[.35] brightness-95'
-                    : ''
-                }`}
-              />
-            </div>
-          )}
+        <div
+          ref={pdfWrapperRef}
+          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-3"
+        >
+          <div
+            ref={pageFrameRef}
+            className={`reader-page-frame relative flex items-center justify-center overflow-hidden rounded-lg border shadow-[0_12px_32px_rgba(30,27,24,0.14)] ${
+              palette.paper
+            } ${palette.border} ${
+              format === 'epub' ? 'h-full w-full max-w-3xl' : 'max-h-full max-w-full'
+            }`}
+          >
+            {format === 'epub' ? (
+              <div ref={epubContainerRef} className="h-full w-full" />
+            ) : (
+              <div className="relative inline-block">
+                <canvas
+                  ref={pdfCanvasRef}
+                  className={`block ${
+                    theme === 'dark'
+                      ? 'invert hue-rotate-180'
+                      : theme === 'sepia'
+                      ? 'sepia-[.32] brightness-95'
+                      : ''
+                  }`}
+                />
+                {/* Synchronized overlay canvas drawing translucent antique-gold highlight rectangles */}
+                <canvas
+                  ref={pdfOverlayCanvasRef}
+                  className="pointer-events-none absolute inset-0"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <button
           type="button"
           onClick={handleNextPage}
           aria-label="Next page"
-          className="z-10 flex w-10 shrink-0 items-center justify-center opacity-50 transition-opacity hover:opacity-100 sm:w-14"
+          className="z-10 hidden w-12 shrink-0 items-center justify-center opacity-45 transition-opacity hover:opacity-100 sm:flex"
         >
-          <ChevronRight className="h-6 w-6" />
+          <ChevronRight className="h-6 w-6 text-[#7C2D12]" />
         </button>
       </div>
 
-      {/* Kokoro AI Audiobook Narration Bar */}
-      {audioPanelOpen && (
-        <div
-          className={`border-t px-4 py-3 ${palette.surface} ${palette.border}`}
-        >
-          <div className="mx-auto flex max-w-5xl flex-col gap-3">
-            {/* Model Download Progress Bar */}
-            {modelProgress !== null && !modelReady && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span>{modelStatus || 'Loading Kokoro AI voice model...'}</span>
-                  <span>{modelProgress}%</span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10">
-                  <div
-                    className="h-full bg-amber-500 transition-all duration-200"
-                    style={{ width: `${modelProgress}%` }}
-                  />
-                </div>
-              </div>
-            )}
+      {/* Permanently Visible Bottom Scrubber & AI Narration Bar */}
+      <footer
+        className={`relative z-20 shrink-0 border-t px-3 pb-2.5 pt-2 sm:px-6 ${palette.surface} ${palette.border}`}
+      >
+        <div className="mx-auto flex max-w-4xl flex-col gap-2">
+          {/* Thin Gold-Knob Reading Progress Scrubber */}
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={palette.muted}>
+                {book.author}
+              </span>
+              <span className="font-medium tracking-wide">{sliderText}</span>
+            </div>
+            <input
+              type="range"
+              min={sliderMin}
+              max={sliderMax}
+              value={sliderCurrent}
+              aria-label="Reading progress scrubber"
+              onChange={(e) => setScrubValue(Number(e.target.value))}
+              onMouseUp={(e) =>
+                handleScrubCommit(Number((e.target as HTMLInputElement).value))
+              }
+              onTouchEnd={(e) =>
+                handleScrubCommit(Number((e.target as HTMLInputElement).value))
+              }
+              onKeyUp={(e) =>
+                handleScrubCommit(Number((e.target as HTMLInputElement).value))
+              }
+              style={{
+                background: `linear-gradient(to right, #B45309 ${sliderPct}%, rgba(180, 83, 9, 0.22) ${sliderPct}%)`,
+              }}
+              className="gold-scrubber"
+            />
+          </div>
 
-            {/* Active Sentence Highlight Strip */}
-            {activeSentenceIdx >= 0 && sentences[activeSentenceIdx] && (
-              <div className="rounded-lg bg-amber-100/90 px-3 py-2 text-xs leading-relaxed text-slate-900">
-                <span className="mr-2 font-semibold uppercase tracking-wider text-amber-800">
-                  Speaking:
+          {/* Model Download Progress Bar (first load only) */}
+          {modelProgress !== null && !modelReady && !usingFallbackVoice && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className={palette.muted}>
+                  {modelStatus || 'Caching Kokoro AI model...'}
                 </span>
-                {sentences[activeSentenceIdx]}
+                <span>{modelProgress}%</span>
               </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    speakSentenceAt(Math.max(0, activeSentenceIdx - 1))
-                  }
-                  disabled={!isNarrating}
-                  aria-label="Previous sentence"
-                  className="rounded-lg border border-black/10 p-2 hover:bg-black/5 disabled:opacity-40"
-                >
-                  <SkipBack className="h-4 w-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handlePlayPause}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
-                >
-                  {isNarrating && !isPaused ? (
-                    <>
-                      <Pause className="h-4 w-4 text-amber-300" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-4 w-4 text-amber-300" />
-                      <span>{isPaused ? 'Resume' : 'Play Page'}</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    speakSentenceAt(
-                      Math.min(sentences.length - 1, activeSentenceIdx + 1)
-                    )
-                  }
-                  disabled={!isNarrating}
-                  aria-label="Next sentence"
-                  className="rounded-lg border border-black/10 p-2 hover:bg-black/5 disabled:opacity-40"
-                >
-                  <SkipForward className="h-4 w-4" />
-                </button>
-
-                {isNarrating && (
-                  <button
-                    type="button"
-                    onClick={stopAudio}
-                    aria-label="Stop narration"
-                    className="rounded-lg border border-black/10 p-2 hover:bg-black/5"
-                  >
-                    <Square className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={voice}
-                  onChange={(e) => setVoice(e.target.value)}
-                  aria-label="Narrator voice"
-                  className="rounded-lg border border-black/15 bg-transparent px-2.5 py-1.5 text-xs"
-                >
-                  {KOKORO_VOICES.map((v) => (
-                    <option key={v.id} value={v.id} className="text-slate-900">
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={speed}
-                  onChange={(e) => setSpeed(Number(e.target.value))}
-                  aria-label="Playback speed"
-                  className="rounded-lg border border-black/15 bg-transparent px-2.5 py-1.5 text-xs"
-                >
-                  {PLAYBACK_SPEEDS.map((s) => (
-                    <option key={s} value={s} className="text-slate-900">
-                      {s}x
-                    </option>
-                  ))}
-                </select>
+              <div className="h-1 w-full overflow-hidden rounded-full bg-[#B45309]/15">
+                <div
+                  className="h-full bg-[#B45309] transition-all duration-200"
+                  style={{ width: `${modelProgress}%` }}
+                />
               </div>
             </div>
+          )}
+
+          {/* Always-Visible Transport, Voice & Speed Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  speakSentenceAt(Math.max(0, activeSentenceIdx - 1))
+                }
+                disabled={!isNarrating}
+                aria-label="Previous line"
+                className="rounded-lg p-1.5 hover:bg-black/5 disabled:opacity-35"
+              >
+                <SkipBack className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePlayPause}
+                aria-label={isNarrating && !isPaused ? 'Pause' : 'Play page'}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#7C2D12] text-[#F8F4EA] shadow-sm transition-colors hover:bg-[#66230E]"
+              >
+                {isNarrating && !isPaused ? (
+                  <Pause className="h-4 w-4" />
+                ) : (
+                  <Play className="h-4 w-4 translate-x-[1px]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  speakSentenceAt(
+                    Math.min(sentences.length - 1, activeSentenceIdx + 1)
+                  )
+                }
+                disabled={!isNarrating}
+                aria-label="Next line"
+                className="rounded-lg p-1.5 hover:bg-black/5 disabled:opacity-35"
+              >
+                <SkipForward className="h-4 w-4" />
+              </button>
+
+              {isNarrating && (
+                <button
+                  type="button"
+                  onClick={stopAudio}
+                  aria-label="Stop narration"
+                  className="rounded-lg p-1.5 hover:bg-black/5"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Voice & Speed Selectors — permanently visible before and during playback */}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <select
+                value={voice}
+                onChange={(e) => handleVoiceChange(e.target.value)}
+                aria-label="Narrator voice"
+                className="max-w-[140px] rounded-md border border-[#B45309]/30 bg-transparent px-2 py-1 text-[11px] font-medium focus:border-[#7C2D12] focus:outline-none sm:max-w-none sm:text-xs"
+              >
+                {KOKORO_VOICES.map((v) => (
+                  <option key={v.id} value={v.id} className="text-[#1E1B18]">
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={speed}
+                onChange={(e) => handleSpeedChange(Number(e.target.value))}
+                aria-label="Playback speed"
+                className="rounded-md border border-[#B45309]/30 bg-transparent px-2 py-1 text-[11px] font-medium focus:border-[#7C2D12] focus:outline-none sm:text-xs"
+              >
+                {PLAYBACK_SPEEDS.map((s) => (
+                  <option key={s} value={s} className="text-[#1E1B18]">
+                    {s}x
+                  </option>
+                ))}
+              </select>
+
+              <Volume2 className="hidden h-4 w-4 text-[#B45309] sm:block" />
+            </div>
           </div>
+
+          {/* Active Spoken Line Subtitle Strip */}
+          {activeSentenceIdx >= 0 && sentences[activeSentenceIdx] ? (
+            <div
+              className={`truncate rounded-md px-2.5 py-1 text-center text-[11px] sm:text-xs ${
+                theme === 'dark'
+                  ? 'bg-[#EAB308]/25 text-[#FEF3C7]'
+                  : 'bg-[#EAB308]/22 text-[#1E1B18]'
+              }`}
+            >
+              {sentences[activeSentenceIdx]}
+            </div>
+          ) : usingFallbackVoice && modelStatus ? (
+            <p className={`text-center text-[10px] ${palette.muted}`}>
+              {modelStatus}
+            </p>
+          ) : null}
         </div>
-      )}
+      </footer>
 
       {/* Slide-out Bookmarks & Chapters Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#1E1B18]/50 backdrop-blur-xs">
           <div
             className={`flex h-full w-full max-w-sm flex-col border-l shadow-2xl ${palette.surface} ${palette.border}`}
           >
-            <div className="flex items-center justify-between border-b border-black/10 px-5 py-4">
+            <div className="flex items-center justify-between border-b border-[#B45309]/20 px-5 py-4">
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDrawerTab('chapters')}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                    drawerTab === 'chapters'
-                      ? 'bg-slate-900 text-white'
-                      : 'hover:bg-black/5'
-                  }`}
-                >
-                  Chapters ({chapters.length})
-                </button>
                 <button
                   type="button"
                   onClick={() => setDrawerTab('bookmarks')}
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
                     drawerTab === 'bookmarks'
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-[#7C2D12] text-[#F8F4EA]'
                       : 'hover:bg-black/5'
                   }`}
                 >
                   Bookmarks ({bookmarks.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('chapters')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    drawerTab === 'chapters'
+                      ? 'bg-[#7C2D12] text-[#F8F4EA]'
+                      : 'hover:bg-black/5'
+                  }`}
+                >
+                  Chapters ({chapters.length})
                 </button>
               </div>
               <button
@@ -1091,14 +1878,15 @@ function ReaderContent() {
                 )
               ) : bookmarks.length === 0 ? (
                 <p className={`py-8 text-center text-xs ${palette.muted}`}>
-                  No bookmarks saved yet. Tap Bookmark while reading.
+                  No bookmarks saved yet. Tap the gold ribbon in the top-right
+                  corner while reading.
                 </p>
               ) : (
                 <ul className="space-y-2">
                   {bookmarks.map((bm) => (
                     <li
                       key={bm.id}
-                      className="flex items-center justify-between rounded-xl border border-black/10 p-3"
+                      className="flex items-center justify-between rounded-xl border border-[#B45309]/25 p-3"
                     >
                       <button
                         type="button"
@@ -1116,7 +1904,7 @@ function ReaderContent() {
                         type="button"
                         onClick={() => handleRemoveBookmark(bm.id)}
                         aria-label="Remove bookmark"
-                        className="ml-2 rounded-lg p-1.5 text-red-500 hover:bg-red-500/10"
+                        className="ml-2 rounded-lg p-1.5 text-[#991B1B] hover:bg-red-500/10"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -1136,8 +1924,8 @@ export default function ReadPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#faf8f5]">
-          <Loader2 className="h-8 w-8 animate-spin text-slate-700" />
+        <div className="heritage-paper flex h-[100dvh] items-center justify-center">
+          <Loader2 className="h-8 w-8 animate-spin text-[#7C2D12]" />
         </div>
       }
     >
