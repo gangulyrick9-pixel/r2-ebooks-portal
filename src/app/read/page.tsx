@@ -481,11 +481,12 @@ function ReaderContent() {
   const silentAudioElRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const edgePrefetchRef = useRef<Map<string, Promise<string>>>(new Map());
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const playSessionRef = useRef(0);
   const formatRef = useRef<'epub' | 'pdf' | null>(null);
   const pdfPageRef = useRef<number>(1);
   const pdfTotalPagesRef = useRef<number>(0);
   const pendingAutoReadRef = useRef<boolean>(false);
-  const requestCounterRef = useRef(0);
   const isNarratingRef = useRef(false);
   const isPausedRef = useRef(false);
   const useSpeechFallbackRef = useRef(false);
@@ -497,6 +498,7 @@ function ReaderContent() {
   const systemVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const hasPlayedOpenAnimRef = useRef(false);
+  const nextPagePrefetchedRef = useRef<number>(-1);
 
   useEffect(() => {
     isNarratingRef.current = isNarrating;
@@ -543,30 +545,20 @@ function ReaderContent() {
   }, [pdfTotalPages]);
 
   const getPersistentAudio = useCallback(() => {
-    if (typeof window === 'undefined') return null;
-    if (!audioElRef.current) {
-      const el = new Audio();
-      el.preload = 'auto';
-      audioElRef.current = el;
-    }
     return audioElRef.current;
   }, []);
 
   const startSilentKeepAlive = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    if (!silentAudioElRef.current) {
-      const el = new Audio(SILENT_WAV_DATA_URI);
-      el.loop = true;
-      el.volume = 0.01;
-      silentAudioElRef.current = el;
-    }
-    silentAudioElRef.current.play().catch(() => undefined);
+    const el = silentAudioElRef.current;
+    if (!el) return;
+    el.volume = 0.01;
+    el.play().catch(() => undefined);
   }, []);
 
   const stopSilentKeepAlive = useCallback(() => {
-    if (silentAudioElRef.current) {
-      silentAudioElRef.current.pause();
-    }
+    const el = silentAudioElRef.current;
+    if (!el) return;
+    el.pause();
   }, []);
 
   const releaseActiveObjectUrl = useCallback(() => {
@@ -1213,6 +1205,45 @@ function ReaderContent() {
             rendition.themes.select(theme);
             rendition.themes.fontSize(`${fontSize}px`);
 
+            rendition.hooks.content.register(
+              (contents: { document: Document }) => {
+                const doc = contents?.document;
+                if (!doc) return;
+                doc.addEventListener('click', (ev: MouseEvent) => {
+                  const target = ev.target as HTMLElement | null;
+                  if (!target) return;
+                  const block = target.closest(
+                    'p, h1, h2, h3, h4, h5, h6, li, blockquote'
+                  );
+                  const rawClicked = (
+                    block?.textContent ||
+                    target.textContent ||
+                    ''
+                  )
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                  if (!rawClicked || rawClicked.length < 3) return;
+                  const snippet = rawClicked.slice(0, 32).toLowerCase();
+                  const idx = sentencesRef.current.findIndex(
+                    (s) =>
+                      s.toLowerCase().includes(snippet) ||
+                      snippet.includes(s.slice(0, 24).toLowerCase())
+                  );
+                  if (idx >= 0) {
+                    isNarratingRef.current = true;
+                    isPausedRef.current = false;
+                    setIsNarrating(true);
+                    setIsPaused(false);
+                    startSilentKeepAlive();
+                    if ('mediaSession' in navigator) {
+                      navigator.mediaSession.playbackState = 'playing';
+                    }
+                    advanceSpeakRef.current(idx);
+                  }
+                });
+              }
+            );
+
             rendition.on(
               'relocated',
               (location: {
@@ -1319,15 +1350,17 @@ function ReaderContent() {
 
   const advanceSpeakRef = useRef<(idx: number) => void>(() => undefined);
 
-  // Stop audio playback cleanly (persistent HTMLAudioElement + silent keep-alive + SpeechSynthesis)
+  // Stop audio playback cleanly with monotonic run counter + AbortController
   const stopAudio = useCallback(() => {
+    playSessionRef.current += 1;
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
     isNarratingRef.current = false;
     isPausedRef.current = false;
     pendingAutoReadRef.current = false;
     setIsNarrating(false);
     setIsPaused(false);
     setActiveSentenceIdx(-1);
-    requestCounterRef.current += 1;
 
     workerRef.current?.postMessage({ type: 'cancel' });
     stopSilentKeepAlive();
@@ -1339,6 +1372,7 @@ function ReaderContent() {
     }
     releaseActiveObjectUrl();
     edgePrefetchRef.current.clear();
+    nextPagePrefetchedRef.current = -1;
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -1424,9 +1458,11 @@ function ReaderContent() {
     }
   }
 
-  // Cancel current audio element / utterance without resetting narration mode
+  // Cancel current audio element / in-flight fetch without resetting narration mode
   const cancelCurrentUtterance = useCallback(() => {
-    requestCounterRef.current += 1;
+    playSessionRef.current += 1;
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
     workerRef.current?.postMessage({ type: 'cancel' });
 
     if (audioElRef.current) {
@@ -1457,7 +1493,7 @@ function ReaderContent() {
       window.speechSynthesis.cancel();
       setActiveSentenceIdx(idx);
       activeIdxRef.current = idx;
-      const reqId = ++requestCounterRef.current;
+      const sessionId = ++playSessionRef.current;
 
       const utterance = new SpeechSynthesisUtterance(list[idx]);
       const available =
@@ -1472,7 +1508,11 @@ function ReaderContent() {
       utterance.rate = speedRef.current;
 
       utterance.onend = () => {
-        if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+        if (
+          !isNarratingRef.current ||
+          isPausedRef.current ||
+          sessionId !== playSessionRef.current
+        ) {
           return;
         }
         const nextIdx = activeIdxRef.current + 1;
@@ -1487,7 +1527,7 @@ function ReaderContent() {
         if (
           ev.error !== 'interrupted' &&
           ev.error !== 'canceled' &&
-          reqId === requestCounterRef.current
+          sessionId === playSessionRef.current
         ) {
           stopAudio();
         }
@@ -1499,9 +1539,14 @@ function ReaderContent() {
 
   const handleAutoAdvanceRef = useRef<() => void>(() => undefined);
 
-  // Fetch an Edge TTS MP3 blob URL with caching/prefetching
+  // Fetch an Edge TTS MP3 blob URL with caching/prefetching & optional AbortSignal
   const fetchEdgeAudioBlobUrl = useCallback(
-    (text: string, voiceId: string, speedVal: number): Promise<string> => {
+    (
+      text: string,
+      voiceId: string,
+      speedVal: number,
+      signal?: AbortSignal
+    ): Promise<string> => {
       const workerBase = (process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL || '')
         .trim()
         .replace(/\/+$/, '');
@@ -1520,6 +1565,7 @@ function ReaderContent() {
         headers: { 'Content-Type': 'application/json' },
         mode: 'cors',
         credentials: 'omit',
+        signal,
         body: JSON.stringify({ text, voice: voiceId, rate: rateStr }),
       })
         .then(async (res) => {
@@ -1538,7 +1584,46 @@ function ReaderContent() {
     []
   );
 
-  // Request a specific sentence using the single persistent HTMLAudioElement (with prefetch & silent keep-alive)
+  // Pre-fetch the first sentence of the next PDF page so page turns stay seamless while screen is off
+  const prefetchNextPdfPageFirstSentence = useCallback(
+    (voiceId: string, speedVal: number) => {
+      if (
+        formatRef.current !== 'pdf' ||
+        !pdfDocRef.current ||
+        pdfPageRef.current >= pdfTotalPagesRef.current
+      ) {
+        return;
+      }
+      const nextPageNum = pdfPageRef.current + 1;
+      if (nextPagePrefetchedRef.current === nextPageNum) return;
+      nextPagePrefetchedRef.current = nextPageNum;
+
+      pdfDocRef.current
+        .getPage(nextPageNum)
+        .then((pg: any) => pg.getTextContent())
+        .then((tc: { items: Array<{ str?: string }> }) => {
+          const raw = tc.items
+            .map((it) => it.str || '')
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const firstRanges = splitParagraphIntoSentenceRanges(raw);
+          const firstSentence =
+            firstRanges.length > 0
+              ? raw.slice(firstRanges[0].start, firstRanges[0].end).trim()
+              : '';
+          if (firstSentence) {
+            fetchEdgeAudioBlobUrl(firstSentence, voiceId, speedVal).catch(
+              () => undefined
+            );
+          }
+        })
+        .catch(() => undefined);
+    },
+    [fetchEdgeAudioBlobUrl]
+  );
+
+  // Request a specific sentence using persistent DOM <audio> elements + AbortController + prefetch queue
   const speakSentenceAt = useCallback(
     (idx: number) => {
       const list = sentencesRef.current;
@@ -1551,12 +1636,18 @@ function ReaderContent() {
         KOKORO_VOICES.find((v) => v.id === voiceRef.current) ||
         KOKORO_VOICES[0];
 
-      // Shared helper to play any audio Blob URL through the single persistent HTMLAudioElement
       const playUrlPersistently = (
         audioUrl: string,
-        reqId: number,
+        sessionId: number,
         isPrefetchedUrl: boolean
       ) => {
+        if (
+          sessionId !== playSessionRef.current ||
+          !isNarratingRef.current ||
+          isPausedRef.current
+        ) {
+          return;
+        }
         const audio = getPersistentAudio();
         if (!audio) return;
 
@@ -1569,10 +1660,14 @@ function ReaderContent() {
         }
 
         audio.src = audioUrl;
-        audio.playbackRate = 1.0; // speed already applied server-side or in Kokoro
+        audio.playbackRate = 1.0;
 
         audio.onended = () => {
-          if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+          if (
+            !isNarratingRef.current ||
+            isPausedRef.current ||
+            sessionId !== playSessionRef.current
+          ) {
             return;
           }
           startSilentKeepAlive();
@@ -1585,7 +1680,11 @@ function ReaderContent() {
         };
 
         audio.onerror = () => {
-          if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+          if (
+            !isNarratingRef.current ||
+            isPausedRef.current ||
+            sessionId !== playSessionRef.current
+          ) {
             return;
           }
           setUsingFallbackVoice(true);
@@ -1593,17 +1692,12 @@ function ReaderContent() {
           speakWithBrowserSpeech(idx);
         };
 
-        audio
-          .play()
-          .then(() => {
-            stopSilentKeepAlive();
-          })
-          .catch(() => {
-            // Keep silent loop active if autoplay policy momentarily pauses
-          });
+        audio.play().catch(() => {
+          // Keep silent loop active if autoplay policy momentarily pauses
+        });
       };
 
-      // 1) Microsoft Indian English neural voices via Cloudflare Worker POST /tts
+      // 1) Microsoft Indian English neural voices via Worker POST /tts (best for background screen-off playback)
       if (selectedSpec.provider === 'edge') {
         cancelCurrentUtterance();
         startSilentKeepAlive();
@@ -1611,34 +1705,48 @@ function ReaderContent() {
         activeIdxRef.current = idx;
         setUsingFallbackVoice(false);
         setModelStatus('');
-        const reqId = ++requestCounterRef.current;
+
+        const sessionId = ++playSessionRef.current;
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
 
         const currentVoice = selectedSpec.id;
         const currentSpeed = speedRef.current;
 
-        // Pre-fetch next sentence audio in parallel for zero gap in background mode
+        // Pre-fetch N+1 sentence immediately (and page N+1 sentence 0 near end of page)
         const nextText = list[idx + 1];
         if (nextText) {
           fetchEdgeAudioBlobUrl(nextText, currentVoice, currentSpeed).catch(
             () => undefined
           );
+        } else {
+          prefetchNextPdfPageFirstSentence(currentVoice, currentSpeed);
         }
 
-        fetchEdgeAudioBlobUrl(list[idx], currentVoice, currentSpeed)
+        fetchEdgeAudioBlobUrl(
+          list[idx],
+          currentVoice,
+          currentSpeed,
+          controller.signal
+        )
           .then((blobUrl) => {
             if (
-              reqId !== requestCounterRef.current ||
+              controller.signal.aborted ||
+              sessionId !== playSessionRef.current ||
               !isNarratingRef.current ||
               isPausedRef.current
             ) {
               return;
             }
-            playUrlPersistently(blobUrl, reqId, true);
+            playUrlPersistently(blobUrl, sessionId, true);
           })
-          .catch(() => {
+          .catch((err) => {
             if (
-              reqId !== requestCounterRef.current ||
-              !isNarratingRef.current
+              controller.signal.aborted ||
+              (err instanceof DOMException && err.name === 'AbortError') ||
+              sessionId !== playSessionRef.current ||
+              !isNarratingRef.current ||
+              isPausedRef.current
             ) {
               return;
             }
@@ -1708,7 +1816,7 @@ function ReaderContent() {
               }
             } else if (msg.type === 'audio') {
               if (
-                msg.id !== requestCounterRef.current ||
+                msg.id !== playSessionRef.current ||
                 !isNarratingRef.current ||
                 isPausedRef.current
               ) {
@@ -1731,10 +1839,10 @@ function ReaderContent() {
       startSilentKeepAlive();
       setActiveSentenceIdx(idx);
       activeIdxRef.current = idx;
-      const reqId = ++requestCounterRef.current;
+      const sessionId = ++playSessionRef.current;
       workerRef.current.postMessage({
         type: 'speak',
-        id: reqId,
+        id: sessionId,
         text: list[idx],
         voice: voiceRef.current,
         speed: speedRef.current,
@@ -1744,10 +1852,10 @@ function ReaderContent() {
       cancelCurrentUtterance,
       fetchEdgeAudioBlobUrl,
       getPersistentAudio,
+      prefetchNextPdfPageFirstSentence,
       releaseActiveObjectUrl,
       speakWithBrowserSpeech,
       startSilentKeepAlive,
-      stopSilentKeepAlive,
     ]
   );
 
@@ -1828,74 +1936,106 @@ function ReaderContent() {
     }
   }
 
-  const handlePlayPause = useCallback(async () => {
-    if (!isNarrating) {
-      if (sentencesRef.current.length === 0) return;
-      isNarratingRef.current = true;
-      isPausedRef.current = false;
-      setIsNarrating(true);
-      setIsPaused(false);
-      // Unlock persistent audio elements on user gesture for mobile background playback
-      getPersistentAudio();
-      startSilentKeepAlive();
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.playbackState = 'playing';
+  // Instantaneous, race-condition-free Play / Pause handler using synchronous refs
+  const handlePlayPause = useCallback(() => {
+    const currentlyActive = isNarratingRef.current && !isPausedRef.current;
+
+    if (currentlyActive) {
+      // Immediately pause and abort any in-flight /tts fetch or stale callback
+      playSessionRef.current += 1;
+      ttsAbortRef.current?.abort();
+      ttsAbortRef.current = null;
+      workerRef.current?.postMessage({ type: 'cancel' });
+
+      isPausedRef.current = true;
+      setIsPaused(true);
+
+      if (audioElRef.current) {
+        audioElRef.current.pause();
       }
-      speakSentenceAt(activeIdxRef.current >= 0 ? activeIdxRef.current : 0);
+      stopSilentKeepAlive();
+
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.pause();
+      }
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'paused';
+      }
       return;
     }
 
-    if (useSpeechFallbackRef.current && 'speechSynthesis' in window) {
-      if (isPaused) {
-        isPausedRef.current = false;
-        setIsPaused(false);
+    // Starting fresh or resuming from pause
+    if (sentencesRef.current.length === 0) return;
+
+    const wasStarted = isNarratingRef.current;
+    isNarratingRef.current = true;
+    isPausedRef.current = false;
+    setIsNarrating(true);
+    setIsPaused(false);
+    startSilentKeepAlive();
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'playing';
+    }
+
+    if (wasStarted && useSpeechFallbackRef.current && 'speechSynthesis' in window) {
+      if (window.speechSynthesis.paused) {
         window.speechSynthesis.resume();
-        if ('mediaSession' in navigator) {
-          navigator.mediaSession.playbackState = 'playing';
-        }
       } else {
-        isPausedRef.current = true;
-        setIsPaused(true);
-        window.speechSynthesis.pause();
-        stopSilentKeepAlive();
-        if ('mediaSession' in navigator) {
-          navigator.mediaSession.playbackState = 'paused';
-        }
+        speakSentenceAt(Math.max(0, activeIdxRef.current));
       }
       return;
     }
 
     const audio = audioElRef.current;
-    if (audio) {
-      if (isPaused) {
-        isPausedRef.current = false;
-        setIsPaused(false);
-        if (audio.src) {
-          await audio.play().catch(() => undefined);
-        } else {
-          speakSentenceAt(Math.max(0, activeIdxRef.current));
-        }
-        if ('mediaSession' in navigator) {
-          navigator.mediaSession.playbackState = 'playing';
-        }
-      } else {
-        isPausedRef.current = true;
-        setIsPaused(true);
-        audio.pause();
-        stopSilentKeepAlive();
-        if ('mediaSession' in navigator) {
-          navigator.mediaSession.playbackState = 'paused';
-        }
-      }
+    if (wasStarted && audio && audio.src && !audio.ended) {
+      audio.play().catch(() => {
+        speakSentenceAt(Math.max(0, activeIdxRef.current));
+      });
+      return;
     }
-  }, [
-    getPersistentAudio,
-    isNarrating,
-    isPaused,
-    speakSentenceAt,
-    startSilentKeepAlive,
-    stopSilentKeepAlive,
-  ]);
+
+    speakSentenceAt(activeIdxRef.current >= 0 ? activeIdxRef.current : 0);
+  }, [speakSentenceAt, startSilentKeepAlive, stopSilentKeepAlive]);
+
+  // Tap or click any line on the PDF overlay canvas to highlight & start reading from that sentence
+  function handlePdfOverlayClick(e: React.MouseEvent<HTMLCanvasElement>) {
+    const canvas = pdfOverlayCanvasRef.current;
+    if (!canvas || formatRef.current !== 'pdf') return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const clickX = (e.clientX - rect.left) * scaleX;
+    const clickY = (e.clientY - rect.top) * scaleY;
+    const pad = 8 * pdfDprRef.current;
+
+    const list = pdfSentencesRef.current;
+    const matchedIdx = list.findIndex((s) =>
+      s.rects.some(
+        (r) =>
+          clickX >= r.x - pad &&
+          clickX <= r.x + r.width + pad &&
+          clickY >= r.y - pad &&
+          clickY <= r.y + r.height + pad
+      )
+    );
+
+    if (matchedIdx >= 0) {
+      isNarratingRef.current = true;
+      isPausedRef.current = false;
+      setIsNarrating(true);
+      setIsPaused(false);
+      startSilentKeepAlive();
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'playing';
+      }
+      setActiveSentenceIdx(matchedIdx);
+      activeIdxRef.current = matchedIdx;
+      speakSentenceAt(matchedIdx);
+    }
+  }
 
   // Configure full Media Session API for lock-screen & Bluetooth earbud controls
   useEffect(() => {
@@ -2061,6 +2201,23 @@ function ReaderContent() {
       onContextMenu={(e) => e.preventDefault()}
       className={`relative flex h-[100dvh] flex-col overflow-hidden select-none transition-colors duration-200 ${palette.bg} ${palette.text}`}
     >
+      {/* Real persistent DOM <audio> elements for rock-solid background & lock-screen playback */}
+      <audio
+        ref={audioElRef}
+        id="narrator-audio"
+        playsInline
+        preload="auto"
+        className="hidden"
+      />
+      <audio
+        ref={silentAudioElRef}
+        id="keepalive-audio"
+        src={SILENT_WAV_DATA_URI}
+        loop
+        playsInline
+        preload="auto"
+        className="hidden"
+      />
       {/* Subtle heritage arch line watermark behind reader */}
       <svg
         aria-hidden="true"
@@ -2240,10 +2397,12 @@ function ReaderContent() {
                       : ''
                   }`}
                 />
-                {/* Synchronized overlay canvas drawing translucent antique-gold highlight rectangles */}
+                {/* Interactive overlay canvas: antique-gold highlights + tap/click any sentence to read */}
                 <canvas
                   ref={pdfOverlayCanvasRef}
-                  className="pointer-events-none absolute inset-0"
+                  onClick={handlePdfOverlayClick}
+                  title="Tap or click any sentence to start reading from there"
+                  className="absolute inset-0 cursor-pointer"
                 />
               </div>
             )}
