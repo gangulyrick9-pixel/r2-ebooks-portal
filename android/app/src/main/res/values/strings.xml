@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">My Ebook Reader</string>
+    <string name="title_activity_main">My Ebook Reader</string>
+    <string name="package_name">com.myebooks.reader</string>
+    <string name="custom_url_scheme">com.myebooks.reader</string>
+</resources>

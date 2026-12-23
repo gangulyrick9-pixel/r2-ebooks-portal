@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+worker/node_modules/
+
+# Next.js build & static export
+.next/
+out/
+next-env.d.ts
+
+# Environment variables & secrets
+.env
+.env.local
+.env*.local
+worker/.dev.vars
+
+# Capacitor Android build artifacts
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

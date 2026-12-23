@@ -1,0 +1,3 @@
+SUPABASE_ANON_KEY=your-supabase-anon-key
+PUBLIC_R2_URL=https://pub-your-r2-subdomain.r2.dev
+SUPABASE_URL=https://your-project-ref.supabase.co

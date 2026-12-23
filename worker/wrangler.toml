@@ -1,0 +1,15 @@
+name = "ebooks-r2-uploader"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[r2_buckets]]
+binding = "EBOOKS_BUCKET"
+bucket_name = "ebooks-bucket-1"
+
+[vars]
+PUBLIC_R2_URL = "https://pub-37f67361c1a14bee8baaa3d271f3fa50.r2.dev"
+SUPABASE_URL = "https://fwymgfdnlffhafgprmfi.supabase.co"
+# Optional: restrict uploads to a single admin email in addition to valid Supabase JWT
+# ADMIN_EMAIL = "admin@example.com"
+# Set SUPABASE_ANON_KEY as a secret via `wrangler secret put SUPABASE_ANON_KEY`
+# or in .dev.vars for local development.
