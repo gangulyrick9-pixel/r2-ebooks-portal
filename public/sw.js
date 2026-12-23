@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ebook-reader-v2';
+const CACHE_NAME = 'ebook-reader-v3';
 const APP_SHELL = ['/', '/read/', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -24,28 +24,18 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const { request } = event;
-  if (request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
 
-  const url = new URL(request.url);
-
-  // Never intercept cross-origin requests (HuggingFace ONNX models, Cloudflare R2, Supabase, etc.)
-  if (
-    url.origin !== self.location.origin ||
-    url.hostname.endsWith('huggingface.co') ||
-    url.hostname.endsWith('hf.co') ||
-    url.hostname.endsWith('r2.dev')
-  ) {
-    return;
-  }
+  if (event.request.method !== 'GET') return;
 
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
+    caches.match(event.request).then((cached) => {
+      const networkFetch = fetch(event.request)
         .then((response) => {
           if (response && response.status === 200) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           }
           return response;
         })

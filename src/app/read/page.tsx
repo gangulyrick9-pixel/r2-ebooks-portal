@@ -714,25 +714,37 @@ function ReaderContent() {
 
       try {
         const supabase = getSupabaseClient();
-        const { data, error: fetchError } = await supabase
+        const { data: bookRow, error: fetchError } = await supabase
           .from('books')
           .select('*')
           .eq('id', bookId)
           .single();
 
-        if (fetchError || !data) {
+        if (fetchError || !bookRow) {
           throw new Error(fetchError?.message || 'Book not found.');
         }
 
         if (cancelled) return;
-        const loadedBook = data as Book;
+        const loadedBook = bookRow as Book;
         setBook(loadedBook);
 
-        const response = await fetch(loadedBook.book_url);
-        if (!response.ok) {
-          throw new Error(`Failed to stream book from R2 (${response.status})`);
+        let fileData: ArrayBuffer;
+        try {
+          const res = await fetch(loadedBook.book_url, {
+            mode: 'cors',
+            credentials: 'omit',
+          });
+          if (!res.ok) {
+            throw new Error(
+              `Failed to fetch book (${res.status} ${res.statusText})`
+            );
+          }
+          fileData = await res.arrayBuffer();
+        } catch (fetchErr) {
+          const detail =
+            fetchErr instanceof Error ? fetchErr.message : 'Network error';
+          throw new Error(`${detail} — URL: ${loadedBook.book_url}`);
         }
-        const arrayBuffer = await response.arrayBuffer();
         if (cancelled) return;
 
         const isPdfFile = /\.pdf(\?.*)?$/i.test(loadedBook.book_url);
@@ -746,8 +758,7 @@ function ReaderContent() {
           const pdfjsLib = await import('pdfjs-dist');
           pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
-          const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer })
-            .promise;
+          const pdfDoc = await pdfjsLib.getDocument({ data: fileData }).promise;
           if (cancelled) return;
 
           pdfDocRef.current = pdfDoc;
@@ -772,7 +783,7 @@ function ReaderContent() {
           setFormat('epub');
           const ePubModule = await import('epubjs');
           const ePub = ePubModule.default;
-          const epubBook = ePub(arrayBuffer);
+          const epubBook = ePub(fileData);
           epubBookRef.current = epubBook;
 
           setLoading(false);

@@ -240,14 +240,9 @@ export default function HomePage() {
           <div className="flex items-center justify-between gap-3">
             <Link href="/" className="flex items-center gap-3">
               <RicksCrest />
-              <div>
-                <p className="font-serif text-lg font-semibold tracking-[0.14em] text-[#1E1B18] sm:text-xl">
-                  RICK&apos;S LIBRARY
-                </p>
-                <p className="text-[11px] tracking-wide text-[#7C2D12]/80">
-                  The Heritage Digital Collection &bull; Calcutta
-                </p>
-              </div>
+              <p className="font-serif text-lg font-semibold tracking-[0.14em] text-[#1E1B18] sm:text-xl">
+                RICK&apos;S LIBRARY
+              </p>
             </Link>
 
             {showInstallButton && (
@@ -289,33 +284,10 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* Royal Vintage Calcutta Hero Section with Subtle Ink-Sketch Watermark */}
-      <section className="relative overflow-hidden border-b border-[#B45309]/15 px-4 py-14 sm:py-20">
+      {/* Bookshelf Collection Grid with Subtle Architectural Watermark */}
+      <main className="relative flex-1 overflow-hidden">
         <CalcuttaArchWatermark />
-
-        <div className="relative mx-auto max-w-3xl text-center">
-          <p className="font-display text-sm italic tracking-[0.16em] text-[#7C2D12] sm:text-base">
-            Est. 2026 &bull; Curated Heritage Reading
-          </p>
-          <h1 className="mt-3 font-serif text-5xl font-bold tracking-tight text-[#1E1B18] sm:text-6xl">
-            Rick&apos;s Library
-          </h1>
-          <p className="mx-auto mt-4 max-w-xl font-display text-lg leading-relaxed text-[#1E1B18]/80 sm:text-xl">
-            Timeless stories and audiobooks from the city of literature, brought
-            to life with AI voice narration.
-          </p>
-
-          {/* Delicate Brass-Gold Ornamental Divider */}
-          <div className="mx-auto mt-7 flex max-w-[220px] items-center justify-center gap-3 text-[#B45309]">
-            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-[#B45309]/60" />
-            <span className="text-sm leading-none">&#10086;</span>
-            <span className="h-px flex-1 bg-gradient-to-l from-transparent to-[#B45309]/60" />
-          </div>
-        </div>
-      </section>
-
-      {/* Bookshelf Collection Grid */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-12 sm:px-6 lg:px-8">
+        <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-24 text-[#1E1B18]/70">
             <Loader2 className="h-8 w-8 animate-spin text-[#7C2D12]" />
@@ -384,6 +356,7 @@ export default function HomePage() {
             ))}
           </div>
         )}
+        </div>
       </main>
 
       <footer className="border-t border-[#B45309]/20 bg-[#F3ECE0]/70 py-6 text-center text-xs tracking-wide text-[#1E1B18]/65">
