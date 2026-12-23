@@ -175,6 +175,27 @@ function RoyalKolkataBorderArt() {
   );
 }
 
+const BOOKS_CACHE_KEY = 'ricks_library_books_cache';
+
+function extractErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null) {
+    const e = err as { message?: unknown; details?: unknown; hint?: unknown };
+    if (typeof e.message === 'string' && e.message) {
+      return typeof e.details === 'string' && e.details
+        ? `${e.message} (${e.details})`
+        : e.message;
+    }
+    if (typeof e.details === 'string' && e.details) return e.details;
+    if (typeof e.hint === 'string' && e.hint) return e.hint;
+  }
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
 export default function HomePage() {
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
@@ -224,7 +245,23 @@ export default function HomePage() {
   useEffect(() => {
     let mounted = true;
 
-    async function loadBooks() {
+    // 1. Immediately hydrate from localStorage cache so readers never see a blank screen
+    let hasCachedBooks = false;
+    try {
+      const cachedRaw = localStorage.getItem(BOOKS_CACHE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw) as Book[];
+        if (Array.isArray(parsed) && parsed.length > 0 && mounted) {
+          setBooks(parsed);
+          setLoading(false);
+          hasCachedBooks = true;
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+
+    async function loadBooksWithRetry() {
       if (!isSupabaseConfigured) {
         if (mounted) {
           setError(
@@ -235,29 +272,50 @@ export default function HomePage() {
         return;
       }
 
-      try {
-        const supabase = getSupabaseClient();
-        const { data, error: fetchError } = await supabase
-          .from('books')
-          .select('*')
-          .order('created_at', { ascending: false });
+      const supabase = getSupabaseClient();
+      const maxAttempts = 3; // initial attempt + 2 automatic retries
+      let lastError: unknown = null;
 
-        if (fetchError) throw fetchError;
-        if (mounted) {
-          setBooks((data as Book[]) || []);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const { data, error: fetchError } = await supabase
+            .from('books')
+            .select('*')
+            .order('created_at', { ascending: false });
+
+          if (fetchError) throw fetchError;
+
+          const freshBooks = (data as Book[]) || [];
+          if (mounted) {
+            setBooks(freshBooks);
+            setError(null);
+            setLoading(false);
+          }
+          try {
+            localStorage.setItem(BOOKS_CACHE_KEY, JSON.stringify(freshBooks));
+          } catch {
+            // Ignore storage quota errors
+          }
+          return;
+        } catch (err) {
+          lastError = err;
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 600));
+          }
         }
-      } catch (err) {
-        if (mounted) {
-          setError(
-            err instanceof Error ? err.message : 'Failed to load books.'
-          );
+      }
+
+      if (mounted) {
+        const exactReason = extractErrorMessage(lastError);
+        // Only show blocking error if no cached books are available
+        if (!hasCachedBooks) {
+          setError(exactReason);
         }
-      } finally {
-        if (mounted) setLoading(false);
+        setLoading(false);
       }
     }
 
-    loadBooks();
+    loadBooksWithRetry();
     return () => {
       mounted = false;
     };
