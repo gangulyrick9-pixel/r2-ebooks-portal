@@ -49,12 +49,65 @@ interface ChapterItem {
   target: string | number;
 }
 
-interface PdfLineRect {
-  text: string;
+interface PdfRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+interface PdfSentence {
+  text: string;
+  rects: PdfRect[];
+}
+
+function splitParagraphIntoSentenceRanges(
+  text: string
+): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+
+  // Split on double line breaks / paragraph gaps first
+  const paraRegex = /[^\n]+(?:\n(?!\n)[^\n]+)*/g;
+  let paraMatch: RegExpExecArray | null;
+
+  const hasSegmenter =
+    typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function';
+  const segmenter = hasSegmenter
+    ? new Intl.Segmenter('en', { granularity: 'sentence' })
+    : null;
+
+  while ((paraMatch = paraRegex.exec(text)) !== null) {
+    const paraStart = paraMatch.index;
+    const paraText = paraMatch[0];
+
+    if (segmenter) {
+      for (const seg of segmenter.segment(paraText)) {
+        const raw = seg.segment;
+        const lead = raw.length - raw.trimStart().length;
+        const trail = raw.length - raw.trimEnd().length;
+        const start = paraStart + seg.index + lead;
+        const end = paraStart + seg.index + raw.length - trail;
+        if (end > start) {
+          ranges.push({ start, end });
+        }
+      }
+    } else {
+      const sentRegex = /[^.!?]+(?:[.!?]+["”’')\]]*|\s*$)/g;
+      let sentMatch: RegExpExecArray | null;
+      while ((sentMatch = sentRegex.exec(paraText)) !== null) {
+        const raw = sentMatch[0];
+        const lead = raw.length - raw.trimStart().length;
+        const trail = raw.length - raw.trimEnd().length;
+        const start = paraStart + sentMatch.index + lead;
+        const end = paraStart + sentMatch.index + raw.length - trail;
+        if (end > start) {
+          ranges.push({ start, end });
+        }
+      }
+    }
+  }
+
+  return ranges;
 }
 
 interface VoiceOption {
@@ -349,7 +402,7 @@ function ReaderContent() {
 
   // Extracted lines/sentences & live PDF coordinates
   const [sentences, setSentences] = useState<string[]>([]);
-  const [pdfLines, setPdfLines] = useState<PdfLineRect[]>([]);
+  const [pdfSentences, setPdfSentences] = useState<PdfSentence[]>([]);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(-1);
 
   // Audio Narration (Kokoro Web Worker + SpeechSynthesis fallback)
@@ -381,7 +434,7 @@ function ReaderContent() {
   const isPausedRef = useRef(false);
   const useSpeechFallbackRef = useRef(false);
   const sentencesRef = useRef<string[]>([]);
-  const pdfLinesRef = useRef<PdfLineRect[]>([]);
+  const pdfSentencesRef = useRef<PdfSentence[]>([]);
   const activeIdxRef = useRef(-1);
   const voiceRef = useRef(voice);
   const speedRef = useRef(speed);
@@ -402,8 +455,8 @@ function ReaderContent() {
   }, [sentences]);
 
   useEffect(() => {
-    pdfLinesRef.current = pdfLines;
-  }, [pdfLines]);
+    pdfSentencesRef.current = pdfSentences;
+  }, [pdfSentences]);
 
   useEffect(() => {
     activeIdxRef.current = activeSentenceIdx;
@@ -493,7 +546,7 @@ function ReaderContent() {
     [bookId]
   );
 
-  // Draw antique-gold highlight rectangle directly on the PDF overlay canvas
+  // Draw translucent antique-gold highlight rectangles across all visual line segments spanned by the active sentence
   useEffect(() => {
     if (format !== 'pdf') return;
     const overlay = pdfOverlayCanvasRef.current;
@@ -503,31 +556,36 @@ function ReaderContent() {
 
     ctx.clearRect(0, 0, overlay.width, overlay.height);
 
-    const line =
-      activeSentenceIdx >= 0 ? pdfLinesRef.current[activeSentenceIdx] : null;
-    if (!line) return;
+    const activeSentence =
+      activeSentenceIdx >= 0 ? pdfSentencesRef.current[activeSentenceIdx] : null;
+    if (!activeSentence || activeSentence.rects.length === 0) return;
 
-    const padX = 5 * pdfDprRef.current;
+    const padX = 4 * pdfDprRef.current;
     const padY = 2.5 * pdfDprRef.current;
-    const rx = Math.max(0, line.x - padX);
-    const ry = Math.max(0, line.y - padY);
-    const rw = Math.min(overlay.width - rx, line.width + padX * 2);
-    const rh = Math.min(overlay.height - ry, line.height + padY * 2);
     const radius = 4 * pdfDprRef.current;
 
-    ctx.fillStyle = 'rgba(234, 179, 8, 0.32)';
-    ctx.beginPath();
-    if (typeof ctx.roundRect === 'function') {
-      ctx.roundRect(rx, ry, rw, rh, radius);
-    } else {
-      ctx.rect(rx, ry, rw, rh);
-    }
-    ctx.fill();
+    activeSentence.rects.forEach((rect, i) => {
+      const rx = Math.max(0, rect.x - padX);
+      const ry = Math.max(0, rect.y - padY);
+      const rw = Math.min(overlay.width - rx, rect.width + padX * 2);
+      const rh = Math.min(overlay.height - ry, rect.height + padY * 2);
 
-    // Subtle brass-gold left indicator bar
-    ctx.fillStyle = 'rgba(180, 83, 9, 0.65)';
-    ctx.fillRect(rx, ry, 3 * pdfDprRef.current, rh);
-  }, [activeSentenceIdx, pdfLines, format]);
+      ctx.fillStyle = 'rgba(234, 179, 8, 0.32)';
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(rx, ry, rw, rh, radius);
+      } else {
+        ctx.rect(rx, ry, rw, rh);
+      }
+      ctx.fill();
+
+      // Subtle brass-gold left indicator bar on the starting line of the sentence
+      if (i === 0) {
+        ctx.fillStyle = 'rgba(180, 83, 9, 0.68)';
+        ctx.fillRect(rx, ry, 3 * pdfDprRef.current, rh);
+      }
+    });
+  }, [activeSentenceIdx, pdfSentences, format]);
 
   // Extract sentences from active EPUB view
   const extractEpubSentences = useCallback(() => {
@@ -727,14 +785,20 @@ function ReaderContent() {
         minY: number;
         maxX: number;
         maxY: number;
-        parts: Array<{ x: number; str: string }>;
+        parts: Array<{ x: number; yTop: number; width: number; height: number; str: string }>;
       }> = [];
 
       for (const p of pieces) {
         const last = groupedLines[groupedLines.length - 1];
         const threshold = Math.max(6 * dpr, p.height * 0.55);
         if (last && Math.abs(p.baselineY - last.baselineY) <= threshold) {
-          last.parts.push({ x: p.x, str: p.str });
+          last.parts.push({
+            x: p.x,
+            yTop: p.yTop,
+            width: p.width,
+            height: p.height,
+            str: p.str,
+          });
           last.minX = Math.min(last.minX, p.x);
           last.minY = Math.min(last.minY, p.yTop);
           last.maxX = Math.max(last.maxX, p.x + p.width);
@@ -746,33 +810,144 @@ function ReaderContent() {
             minY: p.yTop,
             maxX: p.x + p.width,
             maxY: p.yTop + p.height,
-            parts: [{ x: p.x, str: p.str }],
+            parts: [
+              {
+                x: p.x,
+                yTop: p.yTop,
+                width: p.width,
+                height: p.height,
+                str: p.str,
+              },
+            ],
           });
         }
       }
 
-      const extractedLines: PdfLineRect[] = groupedLines
-        .map((g) => {
-          g.parts.sort((a, b) => a.x - b.x);
-          const text = g.parts
-            .map((part) => part.str.trim())
-            .filter(Boolean)
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          return {
-            text,
-            x: g.minX,
-            y: g.minY,
-            width: Math.max(10, g.maxX - g.minX),
-            height: Math.max(10 * dpr, g.maxY - g.minY),
-          };
-        })
-        .filter((line) => line.text.length > 0);
+      // Build continuous paragraph text with a character-offset map linking back to exact line/word rects
+      interface OffsetSpan {
+        start: number;
+        end: number;
+        lineIdx: number;
+        rect: PdfRect;
+      }
 
-      pdfLinesRef.current = extractedLines;
-      setPdfLines(extractedLines);
-      setSentences(extractedLines.map((l) => l.text));
+      let fullText = '';
+      const offsetSpans: OffsetSpan[] = [];
+      let prevLineMeta: { baselineY: number; height: number; text: string } | null =
+        null;
+
+      groupedLines.forEach((g, lineIdx) => {
+        g.parts.sort((a, b) => a.x - b.x);
+        const lineText = g.parts
+          .map((part) => part.str.trim())
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!lineText) return;
+
+        const lineHeight = Math.max(10 * dpr, g.maxY - g.minY);
+
+        if (prevLineMeta) {
+          const lineGap = g.baselineY - prevLineMeta.baselineY;
+          const isParagraphBreak =
+            lineGap > Math.max(lineHeight, prevLineMeta.height) * 1.65;
+          const endsWithSoftHyphen =
+            /[A-Za-z]-$/.test(fullText) && /^[a-z]/.test(lineText);
+
+          if (isParagraphBreak) {
+            fullText += '\n\n';
+          } else if (endsWithSoftHyphen) {
+            fullText = fullText.slice(0, -1);
+            const lastSpan = offsetSpans[offsetSpans.length - 1];
+            if (lastSpan && lastSpan.end > fullText.length) {
+              lastSpan.end = fullText.length;
+            }
+          } else {
+            fullText += ' ';
+          }
+        }
+
+        // Map each piece/item inside the line to its exact character range & bounding rect
+        g.parts.forEach((part, pIdx) => {
+          const trimmed = part.str.replace(/\s+/g, ' ').trim();
+          if (!trimmed) return;
+          if (pIdx > 0 && !fullText.endsWith(' ') && !fullText.endsWith('\n')) {
+            fullText += ' ';
+          }
+          const start = fullText.length;
+          fullText += trimmed;
+          const end = fullText.length;
+          offsetSpans.push({
+            start,
+            end,
+            lineIdx,
+            rect: {
+              x: part.x,
+              y: part.yTop,
+              width: Math.max(4, part.width),
+              height: Math.max(10 * dpr, part.height),
+            },
+          });
+        });
+
+        prevLineMeta = {
+          baselineY: g.baselineY,
+          height: lineHeight,
+          text: lineText,
+        };
+      });
+
+      // Split reconstructed text into natural complete sentences via Intl.Segmenter (with regex fallback)
+      const sentenceRanges = splitParagraphIntoSentenceRanges(fullText);
+      const extractedSentences: PdfSentence[] = sentenceRanges
+        .map(({ start, end }) => {
+          const text = fullText.slice(start, end).replace(/\s+/g, ' ').trim();
+          if (!text) return null;
+
+          // Merge overlapping rects per visual line so multi-line sentences highlight cleanly
+          const rectsByLine = new Map<number, PdfRect>();
+          for (const span of offsetSpans) {
+            if (span.end <= start || span.start >= end) continue;
+            const spanLen = Math.max(1, span.end - span.start);
+            const overlapStart = Math.max(start, span.start);
+            const overlapEnd = Math.min(end, span.end);
+            const startRatio = (overlapStart - span.start) / spanLen;
+            const endRatio = (overlapEnd - span.start) / spanLen;
+
+            const rx = span.rect.x + span.rect.width * startRatio;
+            const rw = Math.max(4, span.rect.width * (endRatio - startRatio));
+            const ry = span.rect.y;
+            const rh = span.rect.height;
+
+            const existing = rectsByLine.get(span.lineIdx);
+            if (existing) {
+              const minX = Math.min(existing.x, rx);
+              const minY = Math.min(existing.y, ry);
+              const maxX = Math.max(existing.x + existing.width, rx + rw);
+              const maxY = Math.max(existing.y + existing.height, ry + rh);
+              rectsByLine.set(span.lineIdx, {
+                x: minX,
+                y: minY,
+                width: maxX - minX,
+                height: maxY - minY,
+              });
+            } else {
+              rectsByLine.set(span.lineIdx, { x: rx, y: ry, width: rw, height: rh });
+            }
+          }
+
+          const rects = Array.from(rectsByLine.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map((entry) => entry[1]);
+
+          return { text, rects };
+        })
+        .filter((item): item is PdfSentence => item !== null && item.text.length > 0);
+
+      pdfSentencesRef.current = extractedSentences;
+      setPdfSentences(extractedSentences);
+      setSentences(extractedSentences.map((s) => s.text));
 
       savePosition(clamped, `Page ${clamped} of ${pdfDoc.numPages}`);
     },
@@ -2002,10 +2177,10 @@ function ReaderContent() {
             </div>
           </div>
 
-          {/* Active Spoken Line Subtitle Strip */}
+          {/* Active Spoken Sentence Subtitle Strip */}
           {activeSentenceIdx >= 0 && sentences[activeSentenceIdx] ? (
             <div
-              className={`truncate rounded-md px-2.5 py-1 text-center text-[11px] sm:text-xs ${
+              className={`line-clamp-3 rounded-md px-3 py-1.5 text-center text-[11px] leading-relaxed sm:text-xs ${
                 theme === 'dark'
                   ? 'bg-[#EAB308]/25 text-[#FEF3C7]'
                   : 'bg-[#EAB308]/22 text-[#1E1B18]'
