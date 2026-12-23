@@ -61,7 +61,8 @@ interface VoiceOption {
   id: string;
   label: string;
   shortLabel: string;
-  langPrefix: 'en-US' | 'en-GB';
+  provider: 'edge' | 'kokoro';
+  langPrefix: 'en-IN' | 'en-US' | 'en-GB';
   gender: 'female' | 'male';
   preferredNames: string[];
   fallbackSlot: number;
@@ -69,76 +70,154 @@ interface VoiceOption {
 
 const KOKORO_VOICES: VoiceOption[] = [
   {
-    id: 'af_heart',
-    label: 'Heart (US Female)',
-    shortLabel: 'Heart',
-    langPrefix: 'en-US',
+    id: 'en-IN-NeerjaNeural',
+    label: 'Indian English — Neerja (Female)',
+    shortLabel: 'Neerja',
+    provider: 'edge',
+    langPrefix: 'en-IN',
     gender: 'female',
-    preferredNames: ['aria', 'ava', 'samantha', 'jenny', 'zira'],
+    preferredNames: ['neerja', 'heera', 'veena', 'kalpana', 'aditi', 'priya'],
     fallbackSlot: 0,
   },
   {
-    id: 'af_bella',
-    label: 'Bella (US Female)',
-    shortLabel: 'Bella',
-    langPrefix: 'en-US',
-    gender: 'female',
-    preferredNames: ['jenny', 'emma', 'allison', 'zira', 'susan'],
+    id: 'en-IN-PrabhatNeural',
+    label: 'Indian English — Prabhat (Male)',
+    shortLabel: 'Prabhat',
+    provider: 'edge',
+    langPrefix: 'en-IN',
+    gender: 'male',
+    preferredNames: ['prabhat', 'ravi', 'rishi', 'hemant', 'arjun'],
     fallbackSlot: 1,
   },
   {
-    id: 'af_nicole',
-    label: 'Nicole (US Female)',
-    shortLabel: 'Nicole',
-    langPrefix: 'en-US',
+    id: 'en-IN-KavyaNeural',
+    label: 'Indian English — Kavya (Female)',
+    shortLabel: 'Kavya',
+    provider: 'edge',
+    langPrefix: 'en-IN',
     gender: 'female',
-    preferredNames: ['michelle', 'victoria', 'hazel', 'karen', 'eva'],
+    preferredNames: ['kavya', 'heera', 'lekha', 'neerja', 'swara'],
     fallbackSlot: 2,
   },
   {
-    id: 'af_sky',
-    label: 'Sky (US Female)',
-    shortLabel: 'Sky',
-    langPrefix: 'en-US',
+    id: 'hf_alpha',
+    label: 'Indian (Offline) — Alpha',
+    shortLabel: 'Alpha',
+    provider: 'kokoro',
+    langPrefix: 'en-IN',
     gender: 'female',
-    preferredNames: ['ana', 'siri', 'tess', 'moira', 'fiona'],
+    preferredNames: ['heera', 'veena', 'neerja', 'lekha'],
+    fallbackSlot: 0,
+  },
+  {
+    id: 'hm_omega',
+    label: 'Indian (Offline) — Omega',
+    shortLabel: 'Omega',
+    provider: 'kokoro',
+    langPrefix: 'en-IN',
+    gender: 'male',
+    preferredNames: ['ravi', 'prabhat', 'rishi', 'hemant'],
+    fallbackSlot: 1,
+  },
+  {
+    id: 'hf_beta',
+    label: 'Indian (Offline) — Beta',
+    shortLabel: 'Beta',
+    provider: 'kokoro',
+    langPrefix: 'en-IN',
+    gender: 'female',
+    preferredNames: ['lekha', 'heera', 'kavya'],
+    fallbackSlot: 2,
+  },
+  {
+    id: 'hm_psi',
+    label: 'Indian (Offline) — Psi',
+    shortLabel: 'Psi',
+    provider: 'kokoro',
+    langPrefix: 'en-IN',
+    gender: 'male',
+    preferredNames: ['rishi', 'ravi', 'prabhat'],
     fallbackSlot: 3,
   },
   {
-    id: 'am_adam',
-    label: 'Adam (US Male)',
-    shortLabel: 'Adam',
-    langPrefix: 'en-US',
-    gender: 'male',
-    preferredNames: ['david', 'guy', 'alex', 'mark', 'andrew'],
-    fallbackSlot: 4,
-  },
-  {
-    id: 'am_michael',
-    label: 'Michael (US Male)',
-    shortLabel: 'Michael',
-    langPrefix: 'en-US',
-    gender: 'male',
-    preferredNames: ['mark', 'christopher', 'eric', 'brian', 'fred'],
-    fallbackSlot: 5,
-  },
-  {
     id: 'bf_emma',
-    label: 'Emma (UK Female)',
+    label: 'British — Emma (Female)',
     shortLabel: 'Emma',
+    provider: 'kokoro',
     langPrefix: 'en-GB',
     gender: 'female',
     preferredNames: ['libby', 'sonia', 'hazel', 'serena', 'kate'],
-    fallbackSlot: 6,
+    fallbackSlot: 4,
   },
   {
     id: 'bm_george',
-    label: 'George (UK Male)',
+    label: 'British — George (Male)',
     shortLabel: 'George',
+    provider: 'kokoro',
     langPrefix: 'en-GB',
     gender: 'male',
     preferredNames: ['george', 'ryan', 'daniel', 'oliver', 'arthur'],
+    fallbackSlot: 5,
+  },
+  {
+    id: 'af_heart',
+    label: 'American — Heart (Female)',
+    shortLabel: 'Heart',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['aria', 'ava', 'samantha', 'jenny', 'zira'],
+    fallbackSlot: 6,
+  },
+  {
+    id: 'af_bella',
+    label: 'American — Bella (Female)',
+    shortLabel: 'Bella',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['jenny', 'emma', 'allison', 'zira', 'susan'],
     fallbackSlot: 7,
+  },
+  {
+    id: 'af_nicole',
+    label: 'American — Nicole (Female)',
+    shortLabel: 'Nicole',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['michelle', 'victoria', 'hazel', 'karen', 'eva'],
+    fallbackSlot: 8,
+  },
+  {
+    id: 'af_sky',
+    label: 'American — Sky (Female)',
+    shortLabel: 'Sky',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'female',
+    preferredNames: ['ana', 'siri', 'tess', 'moira', 'fiona'],
+    fallbackSlot: 9,
+  },
+  {
+    id: 'am_adam',
+    label: 'American — Adam (Male)',
+    shortLabel: 'Adam',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'male',
+    preferredNames: ['david', 'guy', 'alex', 'mark', 'andrew'],
+    fallbackSlot: 10,
+  },
+  {
+    id: 'am_michael',
+    label: 'American — Michael (Male)',
+    shortLabel: 'Michael',
+    provider: 'kokoro',
+    langPrefix: 'en-US',
+    gender: 'male',
+    preferredNames: ['mark', 'christopher', 'eric', 'brian', 'fred'],
+    fallbackSlot: 11,
   },
 ];
 
@@ -210,11 +289,15 @@ function pickSystemVoice(
   );
   const pool = englishVoices.length > 0 ? englishVoices : available;
 
-  // 1) Exact preferred name match (optionally matching region)
+  // 1) Always prioritize en-IN voices first for Indian English presets (and when matching region)
+  const inPool = pool.filter((v) => v.lang.toLowerCase().startsWith('en-in'));
   const regionPool = pool.filter((v) =>
     v.lang.toLowerCase().startsWith(spec.langPrefix.toLowerCase())
   );
-  const searchOrder = regionPool.length > 0 ? [regionPool, pool] : [pool];
+  const searchOrder =
+    spec.langPrefix === 'en-IN'
+      ? [inPool, pool].filter((l) => l.length > 0)
+      : [regionPool, inPool, pool].filter((l) => l.length > 0);
 
   for (const list of searchOrder) {
     for (const hint of spec.preferredNames) {
@@ -272,7 +355,7 @@ function ReaderContent() {
   // Audio Narration (Kokoro Web Worker + SpeechSynthesis fallback)
   const [isNarrating, setIsNarrating] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [voice, setVoice] = useState('af_heart');
+  const [voice, setVoice] = useState('en-IN-NeerjaNeural');
   const [speed, setSpeed] = useState(1.0);
   const [modelProgress, setModelProgress] = useState<number | null>(null);
   const [modelStatus, setModelStatus] = useState('');
@@ -735,9 +818,7 @@ function ReaderContent() {
             credentials: 'omit',
           });
           if (!res.ok) {
-            throw new Error(
-              `Failed to fetch book (${res.status} ${res.statusText})`
-            );
+            throw new Error(`Failed to load PDF: ${res.status}`);
           }
           fileData = await res.arrayBuffer();
         } catch (fetchErr) {
@@ -1094,12 +1175,124 @@ function ReaderContent() {
     [stopAudio]
   );
 
-  // Request a specific line/sentence from Kokoro Web Worker (with automatic fallback)
+  // Request a specific line/sentence from Edge TTS (/tts Worker) or Kokoro Web Worker (with browser fallback)
   const speakSentenceAt = useCallback(
     (idx: number) => {
       const list = sentencesRef.current;
       if (idx < 0 || idx >= list.length) {
         stopAudio();
+        return;
+      }
+
+      const selectedSpec =
+        KOKORO_VOICES.find((v) => v.id === voiceRef.current) ||
+        KOKORO_VOICES[0];
+
+      // Microsoft Indian English neural voices via Cloudflare Worker POST /tts
+      if (selectedSpec.provider === 'edge') {
+        const workerBase = (
+          process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL || ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const ttsUrl = workerBase
+          ? `${workerBase}/tts`
+          : '';
+
+        if (!ttsUrl) {
+          setUsingFallbackVoice(true);
+          setModelStatus('Using browser en-IN voice');
+          speakWithBrowserSpeech(idx);
+          return;
+        }
+
+        cancelCurrentUtterance();
+        setActiveSentenceIdx(idx);
+        activeIdxRef.current = idx;
+        setUsingFallbackVoice(false);
+        setModelStatus('');
+        const reqId = ++requestCounterRef.current;
+        const pct = Math.max(
+          -50,
+          Math.min(100, Math.round((speedRef.current - 1) * 100))
+        );
+        const rateStr = `${pct >= 0 ? '+' : ''}${pct}%`;
+
+        (async () => {
+          try {
+            const res = await fetch(ttsUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              mode: 'cors',
+              credentials: 'omit',
+              body: JSON.stringify({
+                text: list[idx],
+                voice: selectedSpec.id,
+                rate: rateStr,
+              }),
+            });
+            if (!res.ok) {
+              throw new Error(`TTS HTTP ${res.status}`);
+            }
+            const mp3Buffer = await res.arrayBuffer();
+            if (
+              reqId !== requestCounterRef.current ||
+              !isNarratingRef.current ||
+              isPausedRef.current
+            ) {
+              return;
+            }
+
+            if (!audioCtxRef.current) {
+              audioCtxRef.current = new AudioContext();
+            }
+            const ctx = audioCtxRef.current;
+            if (ctx.state === 'suspended') {
+              await ctx.resume();
+            }
+
+            const decoded = await ctx.decodeAudioData(mp3Buffer.slice(0));
+            if (
+              reqId !== requestCounterRef.current ||
+              !isNarratingRef.current ||
+              isPausedRef.current
+            ) {
+              return;
+            }
+
+            const source = ctx.createBufferSource();
+            source.buffer = decoded;
+            source.connect(ctx.destination);
+            activeSourceRef.current = source;
+
+            source.onended = () => {
+              if (
+                !isNarratingRef.current ||
+                reqId !== requestCounterRef.current
+              ) {
+                return;
+              }
+              const nextIdx = activeIdxRef.current + 1;
+              if (nextIdx < sentencesRef.current.length) {
+                speakSentenceAt(nextIdx);
+              } else {
+                stopAudio();
+              }
+            };
+
+            source.start();
+          } catch {
+            if (
+              reqId !== requestCounterRef.current ||
+              !isNarratingRef.current
+            ) {
+              return;
+            }
+            setUsingFallbackVoice(true);
+            setModelStatus('Using browser en-IN voice');
+            speakWithBrowserSpeech(idx);
+          }
+        })();
         return;
       }
 
@@ -1232,6 +1425,9 @@ function ReaderContent() {
   function handleVoiceChange(nextVoice: string) {
     setVoice(nextVoice);
     voiceRef.current = nextVoice;
+    useSpeechFallbackRef.current = false;
+    setUsingFallbackVoice(false);
+    setModelStatus('');
 
     if (isNarratingRef.current && !isPausedRef.current) {
       cancelCurrentUtterance();

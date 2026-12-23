@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ebook-reader-v3';
+const CACHE_NAME = 'ebook-reader-v4';
 const APP_SHELL = ['/', '/read/', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -24,8 +24,7 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
+  if (new URL(event.request.url).origin !== self.location.origin) return;
 
   if (event.request.method !== 'GET') return;
 

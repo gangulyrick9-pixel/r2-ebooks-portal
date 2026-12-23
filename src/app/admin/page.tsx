@@ -14,6 +14,7 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
+import { BrandLogo } from '@/components/BrandLogo';
 import {
   type Book,
   getSupabaseClient,
@@ -374,9 +375,7 @@ export default function AdminPortalPage() {
       <header className="border-b border-[#B45309]/25 bg-[#FFFDF8]">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full border border-[#B45309]/60 bg-[#F8F4EA] text-[#B45309]">
-              <BookOpen className="h-4 w-4" />
-            </div>
+            <BrandLogo size={36} className="shadow-sm" />
             <div>
               <h1 className="font-serif text-xl font-semibold text-[#1E1B18]">
                 Rick&apos;s Library Admin

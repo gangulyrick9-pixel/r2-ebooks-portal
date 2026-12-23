@@ -5,7 +5,11 @@ import { KokoroTTS } from 'kokoro-js';
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 
-const VERIFIED_VOICES = new Set([
+const SUPPORTED_VOICES = new Set([
+  'hf_alpha',
+  'hf_beta',
+  'hm_omega',
+  'hm_psi',
   'af_heart',
   'af_bella',
   'af_nicole',
@@ -85,16 +89,23 @@ self.addEventListener('message', async (event: MessageEvent) => {
       latestRequestId = data.id;
       const model = await ensureModel();
 
-      // Skip stale requests superseded by a voice/speed/page switch while model loaded
       if (data.id !== latestRequestId) return;
 
-      const selectedVoice = VERIFIED_VOICES.has(data.voice)
+      const requested = SUPPORTED_VOICES.has(data.voice)
         ? data.voice
         : 'af_heart';
+
+      // Verify the installed kokoro-js build includes the requested voice preset
+      if (model.voices && !(requested in model.voices)) {
+        throw new Error(
+          `Kokoro voice preset "${requested}" is not bundled in this build.`
+        );
+      }
+
       const clampedSpeed = Math.min(2.0, Math.max(0.5, Number(data.speed) || 1));
 
       const audio = await model.generate(data.text, {
-        voice: selectedVoice as never,
+        voice: requested as never,
         speed: clampedSpeed,
       });
 

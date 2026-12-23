@@ -22,9 +22,8 @@ const cormorant = Cormorant_Garamond({
 });
 
 export const metadata: Metadata = {
-  title: "Rick's Library — Heritage Digital Collection",
-  description:
-    'Timeless stories and audiobooks from the city of literature, brought to life with AI voice narration.',
+  title: "Rick's Library",
+  description: "Rick's Library — Digital Books & AI Voice Narration",
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
@@ -38,7 +37,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#7C2D12',
+  themeColor: '#1E1B18',
 };
 
 export default function RootLayout({

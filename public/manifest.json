@@ -1,11 +1,11 @@
 {
   "name": "Rick's Library",
   "short_name": "Rick's Library",
-  "description": "Timeless stories and audiobooks from the city of literature, brought to life with AI voice narration.",
+  "description": "Rick's Library",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F8F4EA",
-  "theme_color": "#7C2D12",
+  "theme_color": "#1E1B18",
   "orientation": "portrait-primary",
   "icons": [
     {

@@ -1,3 +1,5 @@
+import { Communicate } from 'edge-tts-universal/webworker';
+
 export interface Env {
   EBOOKS_BUCKET: R2Bucket;
   PUBLIC_R2_URL: string;
@@ -134,6 +136,114 @@ async function verifySupabaseJwt(
   return { user };
 }
 
+const ALLOWED_TTS_VOICES = new Set([
+  'en-IN-NeerjaNeural',
+  'en-IN-PrabhatNeural',
+  'en-IN-KavyaNeural',
+]);
+
+function normalizeTtsRate(rate: unknown): string {
+  if (typeof rate === 'string' && /^[+-]\d{1,3}%$/.test(rate.trim())) {
+    return rate.trim();
+  }
+  if (typeof rate === 'number' && Number.isFinite(rate)) {
+    const pct = Math.max(-50, Math.min(100, Math.round((rate - 1) * 100)));
+    return `${pct >= 0 ? '+' : ''}${pct}%`;
+  }
+  return '+0%';
+}
+
+async function handleTtsRequest(
+  request: Request,
+  corsHeaders: HeadersInit
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, corsHeaders);
+  }
+
+  let body: { text?: unknown; voice?: unknown; rate?: unknown };
+  try {
+    body = (await request.json()) as {
+      text?: unknown;
+      voice?: unknown;
+      rate?: unknown;
+    };
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+  }
+
+  const text = typeof body.text === 'string' ? body.text.trim() : '';
+  if (!text) {
+    return jsonResponse(
+      { error: 'Non-empty "text" field is required' },
+      400,
+      corsHeaders
+    );
+  }
+  if (text.length > 2500) {
+    return jsonResponse(
+      { error: '"text" exceeds 2500 character limit' },
+      400,
+      corsHeaders
+    );
+  }
+
+  const requestedVoice =
+    typeof body.voice === 'string' ? body.voice.trim() : 'en-IN-NeerjaNeural';
+  const voice = ALLOWED_TTS_VOICES.has(requestedVoice)
+    ? requestedVoice
+    : 'en-IN-NeerjaNeural';
+  const rate = normalizeTtsRate(body.rate);
+
+  try {
+    const communicate = new Communicate(text, { voice, rate });
+    const chunks: Uint8Array[] = [];
+    let totalLength = 0;
+
+    for await (const chunk of communicate.stream()) {
+      if (chunk.type === 'audio' && chunk.data) {
+        chunks.push(chunk.data);
+        totalLength += chunk.data.byteLength;
+      }
+    }
+
+    if (totalLength === 0) {
+      return jsonResponse(
+        { error: 'No audio returned from Edge TTS service' },
+        502,
+        corsHeaders
+      );
+    }
+
+    const combined = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const part of chunks) {
+      combined.set(part, offset);
+      offset += part.byteLength;
+    }
+
+    return new Response(combined, {
+      status: 200,
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'public, max-age=86400',
+        ...corsHeaders,
+      },
+    });
+  } catch (err) {
+    return jsonResponse(
+      {
+        error:
+          err instanceof Error
+            ? `Edge TTS synthesis failed: ${err.message}`
+            : 'Edge TTS synthesis failed',
+      },
+      502,
+      corsHeaders
+    );
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const corsHeaders = getCorsHeaders(request, env);
@@ -143,6 +253,10 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === '/tts') {
+      return handleTtsRequest(request, corsHeaders);
+    }
+
     if (url.pathname !== '/upload') {
       return jsonResponse({ error: 'Not found' }, 404, corsHeaders);
     }
