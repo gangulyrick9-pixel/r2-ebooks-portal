@@ -33,7 +33,7 @@ function getCorsHeaders(request: Request, env: Env): HeadersInit {
 
   return {
     'Access-Control-Allow-Origin': allowedOrigin,
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -244,15 +244,105 @@ async function handleTtsRequest(
   }
 }
 
+function extractObjectKey(url: URL): string | null {
+  const keyParam = url.searchParams.get('key');
+  if (keyParam) {
+    const cleaned = decodeURIComponent(keyParam).replace(/^\/+/, '').trim();
+    if (!cleaned || cleaned.includes('..')) return null;
+    return cleaned;
+  }
+
+  const fullUrlParam = url.searchParams.get('url');
+  if (fullUrlParam) {
+    try {
+      const parsed = new URL(fullUrlParam);
+      const cleaned = decodeURIComponent(parsed.pathname)
+        .replace(/^\/+/, '')
+        .trim();
+      if (!cleaned || cleaned.includes('..')) return null;
+      return cleaned;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function inferStreamContentType(key: string, stored?: string): string {
+  if (stored) return stored;
+  if (/\.epub$/i.test(key)) return 'application/epub+zip';
+  if (/\.pdf$/i.test(key)) return 'application/pdf';
+  if (/\.png$/i.test(key)) return 'image/png';
+  if (/\.webp$/i.test(key)) return 'image/webp';
+  if (/\.avif$/i.test(key)) return 'image/avif';
+  if (/\.jpe?g$/i.test(key)) return 'image/jpeg';
+  return 'application/octet-stream';
+}
+
+async function handleFileStreamRequest(
+  request: Request,
+  url: URL,
+  env: Env
+): Promise<Response> {
+  const publicCors: HeadersInit = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Content-Type',
+    'Access-Control-Max-Age': '86400',
+  };
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: publicCors });
+  }
+
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, publicCors);
+  }
+
+  const key = extractObjectKey(url);
+  if (!key) {
+    return jsonResponse(
+      { error: 'Missing or invalid "key" or "url" query parameter' },
+      400,
+      publicCors
+    );
+  }
+
+  const obj = await env.EBOOKS_BUCKET.get(key);
+  if (!obj) {
+    return jsonResponse({ error: 'File not found in R2' }, 404, publicCors);
+  }
+
+  const contentType = inferStreamContentType(
+    key,
+    obj.httpMetadata?.contentType
+  );
+
+  return new Response(obj.body, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=86400',
+      ETag: obj.httpEtag,
+      ...publicCors,
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const corsHeaders = getCorsHeaders(request, env);
+    const url = new URL(request.url);
+
+    if (url.pathname === '/file') {
+      return handleFileStreamRequest(request, url, env);
+    }
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    const url = new URL(request.url);
     if (url.pathname === '/tts') {
       return handleTtsRequest(request, corsHeaders);
     }

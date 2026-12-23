@@ -375,6 +375,56 @@ function pickSystemVoice(
   return pool[spec.fallbackSlot % pool.length];
 }
 
+/**
+ * Minimal silent 8kHz mono WAV data URI looped quietly during synthesis gaps
+ * and page turns so mobile browsers keep the background media session alive.
+ */
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function float32ToWavBlobUrl(samples: Float32Array, sampleRate: number): string {
+  const numChannels = 1;
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = samples.length * bytesPerSample;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bytesPerSample * 8, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+
+  return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+}
+
+function speedToEdgeRate(speed: number): string {
+  const pct = Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
+  return `${pct >= 0 ? '+' : ''}${pct}%`;
+}
+
 function ReaderContent() {
   const searchParams = useSearchParams();
   const bookId = searchParams.get('id');
@@ -427,8 +477,14 @@ function ReaderContent() {
   const pdfDocRef = useRef<any>(null);
   const pdfDprRef = useRef<number>(1);
   const workerRef = useRef<Worker | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const silentAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
+  const edgePrefetchRef = useRef<Map<string, Promise<string>>>(new Map());
+  const formatRef = useRef<'epub' | 'pdf' | null>(null);
+  const pdfPageRef = useRef<number>(1);
+  const pdfTotalPagesRef = useRef<number>(0);
+  const pendingAutoReadRef = useRef<boolean>(false);
   const requestCounterRef = useRef(0);
   const isNarratingRef = useRef(false);
   const isPausedRef = useRef(false);
@@ -473,6 +529,52 @@ function ReaderContent() {
   useEffect(() => {
     systemVoicesRef.current = systemVoices;
   }, [systemVoices]);
+
+  useEffect(() => {
+    formatRef.current = format;
+  }, [format]);
+
+  useEffect(() => {
+    pdfPageRef.current = pdfPage;
+  }, [pdfPage]);
+
+  useEffect(() => {
+    pdfTotalPagesRef.current = pdfTotalPages;
+  }, [pdfTotalPages]);
+
+  const getPersistentAudio = useCallback(() => {
+    if (typeof window === 'undefined') return null;
+    if (!audioElRef.current) {
+      const el = new Audio();
+      el.preload = 'auto';
+      audioElRef.current = el;
+    }
+    return audioElRef.current;
+  }, []);
+
+  const startSilentKeepAlive = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (!silentAudioElRef.current) {
+      const el = new Audio(SILENT_WAV_DATA_URI);
+      el.loop = true;
+      el.volume = 0.01;
+      silentAudioElRef.current = el;
+    }
+    silentAudioElRef.current.play().catch(() => undefined);
+  }, []);
+
+  const stopSilentKeepAlive = useCallback(() => {
+    if (silentAudioElRef.current) {
+      silentAudioElRef.current.pause();
+    }
+  }, []);
+
+  const releaseActiveObjectUrl = useCallback(() => {
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+  }, []);
 
   // Preload available browser system voices for SpeechSynthesis fallback
   useEffect(() => {
@@ -986,20 +1088,54 @@ function ReaderContent() {
         const loadedBook = bookRow as Book;
         setBook(loadedBook);
 
-        let fileData: ArrayBuffer;
-        try {
-          const res = await fetch(loadedBook.book_url, {
-            mode: 'cors',
-            credentials: 'omit',
-          });
-          if (!res.ok) {
-            throw new Error(`Failed to load PDF: ${res.status}`);
+        const workerBase = (
+          process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL || ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const proxyUrl = workerBase
+          ? `${workerBase}/file?url=${encodeURIComponent(loadedBook.book_url)}`
+          : null;
+
+        let fileData: ArrayBuffer | null = null;
+        let lastFetchError: unknown = null;
+
+        // 1. Stream directly from R2 via Worker /file route (zero r2.dev CORS/throttling issues)
+        if (proxyUrl) {
+          try {
+            const proxyRes = await fetch(proxyUrl, {
+              mode: 'cors',
+              credentials: 'omit',
+            });
+            if (!proxyRes.ok) {
+              throw new Error(`Worker proxy failed: ${proxyRes.status}`);
+            }
+            fileData = await proxyRes.arrayBuffer();
+          } catch (proxyErr) {
+            lastFetchError = proxyErr;
           }
-          fileData = await res.arrayBuffer();
-        } catch (fetchErr) {
-          const detail =
-            fetchErr instanceof Error ? fetchErr.message : 'Network error';
-          throw new Error(`${detail} — URL: ${loadedBook.book_url}`);
+        }
+
+        // 2. Automatic fallback to direct R2 URL if proxy fails
+        if (!fileData) {
+          try {
+            const directRes = await fetch(loadedBook.book_url, {
+              mode: 'cors',
+              credentials: 'omit',
+            });
+            if (!directRes.ok) {
+              throw new Error(`Failed to load PDF: ${directRes.status}`);
+            }
+            fileData = await directRes.arrayBuffer();
+          } catch (directErr) {
+            const detail =
+              directErr instanceof Error
+                ? directErr.message
+                : lastFetchError instanceof Error
+                ? lastFetchError.message
+                : 'Network error';
+            throw new Error(`${detail} — URL: ${loadedBook.book_url}`);
+          }
         }
         if (cancelled) return;
 
@@ -1100,6 +1236,18 @@ function ReaderContent() {
                   savePosition(cfi, label);
                 }
                 extractEpubSentences();
+                if (
+                  pendingAutoReadRef.current &&
+                  isNarratingRef.current &&
+                  !isPausedRef.current
+                ) {
+                  pendingAutoReadRef.current = false;
+                  setTimeout(() => {
+                    if (isNarratingRef.current && !isPausedRef.current) {
+                      advanceSpeakRef.current(0);
+                    }
+                  }, 150);
+                }
               }
             );
 
@@ -1169,26 +1317,28 @@ function ReaderContent() {
     return () => window.removeEventListener('resize', handleResize);
   }, [format, pdfPage, renderPdfPage]);
 
-  // Stop audio playback cleanly (Kokoro + SpeechSynthesis fallback)
+  const advanceSpeakRef = useRef<(idx: number) => void>(() => undefined);
+
+  // Stop audio playback cleanly (persistent HTMLAudioElement + silent keep-alive + SpeechSynthesis)
   const stopAudio = useCallback(() => {
     isNarratingRef.current = false;
     isPausedRef.current = false;
+    pendingAutoReadRef.current = false;
     setIsNarrating(false);
     setIsPaused(false);
     setActiveSentenceIdx(-1);
     requestCounterRef.current += 1;
 
     workerRef.current?.postMessage({ type: 'cancel' });
+    stopSilentKeepAlive();
 
-    if (activeSourceRef.current) {
-      try {
-        activeSourceRef.current.onended = null;
-        activeSourceRef.current.stop();
-      } catch {
-        // Ignore already stopped source
-      }
-      activeSourceRef.current = null;
+    if (audioElRef.current) {
+      audioElRef.current.onended = null;
+      audioElRef.current.onerror = null;
+      audioElRef.current.pause();
     }
+    releaseActiveObjectUrl();
+    edgePrefetchRef.current.clear();
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -1197,7 +1347,7 @@ function ReaderContent() {
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'none';
     }
-  }, []);
+  }, [releaseActiveObjectUrl, stopSilentKeepAlive]);
 
   // Navigation handlers with 3D page-turn animation
   const handlePrevPage = useCallback(() => {
@@ -1274,19 +1424,15 @@ function ReaderContent() {
     }
   }
 
-  // Cancel current audio buffer / utterance without resetting narration mode (used for live voice/speed switch)
+  // Cancel current audio element / utterance without resetting narration mode
   const cancelCurrentUtterance = useCallback(() => {
     requestCounterRef.current += 1;
     workerRef.current?.postMessage({ type: 'cancel' });
 
-    if (activeSourceRef.current) {
-      try {
-        activeSourceRef.current.onended = null;
-        activeSourceRef.current.stop();
-      } catch {
-        // Ignore already stopped source
-      }
-      activeSourceRef.current = null;
+    if (audioElRef.current) {
+      audioElRef.current.onended = null;
+      audioElRef.current.onerror = null;
+      audioElRef.current.pause();
     }
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -1333,7 +1479,8 @@ function ReaderContent() {
         if (nextIdx < sentencesRef.current.length) {
           speakWithBrowserSpeech(nextIdx);
         } else {
-          stopAudio();
+          // Auto-advance to next page if available
+          handleAutoAdvanceRef.current();
         }
       };
       utterance.onerror = (ev) => {
@@ -1350,12 +1497,53 @@ function ReaderContent() {
     [stopAudio]
   );
 
-  // Request a specific line/sentence from Edge TTS (/tts Worker) or Kokoro Web Worker (with browser fallback)
+  const handleAutoAdvanceRef = useRef<() => void>(() => undefined);
+
+  // Fetch an Edge TTS MP3 blob URL with caching/prefetching
+  const fetchEdgeAudioBlobUrl = useCallback(
+    (text: string, voiceId: string, speedVal: number): Promise<string> => {
+      const workerBase = (process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const ttsUrl = workerBase ? `${workerBase}/tts` : '';
+      if (!ttsUrl) {
+        return Promise.reject(new Error('Missing TTS worker URL'));
+      }
+
+      const rateStr = speedToEdgeRate(speedVal);
+      const cacheKey = `${voiceId}|${rateStr}|${text}`;
+      const existing = edgePrefetchRef.current.get(cacheKey);
+      if (existing) return existing;
+
+      const promise = fetch(ttsUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        mode: 'cors',
+        credentials: 'omit',
+        body: JSON.stringify({ text, voice: voiceId, rate: rateStr }),
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+          const blob = await res.blob();
+          return URL.createObjectURL(blob);
+        })
+        .catch((err) => {
+          edgePrefetchRef.current.delete(cacheKey);
+          throw err;
+        });
+
+      edgePrefetchRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    []
+  );
+
+  // Request a specific sentence using the single persistent HTMLAudioElement (with prefetch & silent keep-alive)
   const speakSentenceAt = useCallback(
     (idx: number) => {
       const list = sentencesRef.current;
       if (idx < 0 || idx >= list.length) {
-        stopAudio();
+        handleAutoAdvanceRef.current();
         return;
       }
 
@@ -1363,53 +1551,81 @@ function ReaderContent() {
         KOKORO_VOICES.find((v) => v.id === voiceRef.current) ||
         KOKORO_VOICES[0];
 
-      // Microsoft Indian English neural voices via Cloudflare Worker POST /tts
-      if (selectedSpec.provider === 'edge') {
-        const workerBase = (
-          process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL || ''
-        )
-          .trim()
-          .replace(/\/+$/, '');
-        const ttsUrl = workerBase
-          ? `${workerBase}/tts`
-          : '';
+      // Shared helper to play any audio Blob URL through the single persistent HTMLAudioElement
+      const playUrlPersistently = (
+        audioUrl: string,
+        reqId: number,
+        isPrefetchedUrl: boolean
+      ) => {
+        const audio = getPersistentAudio();
+        if (!audio) return;
 
-        if (!ttsUrl) {
+        audio.onended = null;
+        audio.onerror = null;
+
+        if (!isPrefetchedUrl) {
+          releaseActiveObjectUrl();
+          activeObjectUrlRef.current = audioUrl;
+        }
+
+        audio.src = audioUrl;
+        audio.playbackRate = 1.0; // speed already applied server-side or in Kokoro
+
+        audio.onended = () => {
+          if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+            return;
+          }
+          startSilentKeepAlive();
+          const nextIdx = activeIdxRef.current + 1;
+          if (nextIdx < sentencesRef.current.length) {
+            speakSentenceAt(nextIdx);
+          } else {
+            handleAutoAdvanceRef.current();
+          }
+        };
+
+        audio.onerror = () => {
+          if (!isNarratingRef.current || reqId !== requestCounterRef.current) {
+            return;
+          }
           setUsingFallbackVoice(true);
           setModelStatus('Using browser en-IN voice');
           speakWithBrowserSpeech(idx);
-          return;
-        }
+        };
 
+        audio
+          .play()
+          .then(() => {
+            stopSilentKeepAlive();
+          })
+          .catch(() => {
+            // Keep silent loop active if autoplay policy momentarily pauses
+          });
+      };
+
+      // 1) Microsoft Indian English neural voices via Cloudflare Worker POST /tts
+      if (selectedSpec.provider === 'edge') {
         cancelCurrentUtterance();
+        startSilentKeepAlive();
         setActiveSentenceIdx(idx);
         activeIdxRef.current = idx;
         setUsingFallbackVoice(false);
         setModelStatus('');
         const reqId = ++requestCounterRef.current;
-        const pct = Math.max(
-          -50,
-          Math.min(100, Math.round((speedRef.current - 1) * 100))
-        );
-        const rateStr = `${pct >= 0 ? '+' : ''}${pct}%`;
 
-        (async () => {
-          try {
-            const res = await fetch(ttsUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              mode: 'cors',
-              credentials: 'omit',
-              body: JSON.stringify({
-                text: list[idx],
-                voice: selectedSpec.id,
-                rate: rateStr,
-              }),
-            });
-            if (!res.ok) {
-              throw new Error(`TTS HTTP ${res.status}`);
-            }
-            const mp3Buffer = await res.arrayBuffer();
+        const currentVoice = selectedSpec.id;
+        const currentSpeed = speedRef.current;
+
+        // Pre-fetch next sentence audio in parallel for zero gap in background mode
+        const nextText = list[idx + 1];
+        if (nextText) {
+          fetchEdgeAudioBlobUrl(nextText, currentVoice, currentSpeed).catch(
+            () => undefined
+          );
+        }
+
+        fetchEdgeAudioBlobUrl(list[idx], currentVoice, currentSpeed)
+          .then((blobUrl) => {
             if (
               reqId !== requestCounterRef.current ||
               !isNarratingRef.current ||
@@ -1417,46 +1633,9 @@ function ReaderContent() {
             ) {
               return;
             }
-
-            if (!audioCtxRef.current) {
-              audioCtxRef.current = new AudioContext();
-            }
-            const ctx = audioCtxRef.current;
-            if (ctx.state === 'suspended') {
-              await ctx.resume();
-            }
-
-            const decoded = await ctx.decodeAudioData(mp3Buffer.slice(0));
-            if (
-              reqId !== requestCounterRef.current ||
-              !isNarratingRef.current ||
-              isPausedRef.current
-            ) {
-              return;
-            }
-
-            const source = ctx.createBufferSource();
-            source.buffer = decoded;
-            source.connect(ctx.destination);
-            activeSourceRef.current = source;
-
-            source.onended = () => {
-              if (
-                !isNarratingRef.current ||
-                reqId !== requestCounterRef.current
-              ) {
-                return;
-              }
-              const nextIdx = activeIdxRef.current + 1;
-              if (nextIdx < sentencesRef.current.length) {
-                speakSentenceAt(nextIdx);
-              } else {
-                stopAudio();
-              }
-            };
-
-            source.start();
-          } catch {
+            playUrlPersistently(blobUrl, reqId, true);
+          })
+          .catch(() => {
             if (
               reqId !== requestCounterRef.current ||
               !isNarratingRef.current
@@ -1466,8 +1645,7 @@ function ReaderContent() {
             setUsingFallbackVoice(true);
             setModelStatus('Using browser en-IN voice');
             speakWithBrowserSpeech(idx);
-          }
-        })();
+          });
         return;
       }
 
@@ -1536,40 +1714,8 @@ function ReaderContent() {
               ) {
                 return;
               }
-
-              if (!audioCtxRef.current) {
-                audioCtxRef.current = new AudioContext();
-              }
-              const ctx = audioCtxRef.current;
-              if (ctx.state === 'suspended') {
-                await ctx.resume();
-              }
-
-              const buffer = ctx.createBuffer(
-                1,
-                msg.samples.length,
-                msg.sampleRate
-              );
-              buffer.copyToChannel(new Float32Array(msg.samples), 0);
-
-              const source = ctx.createBufferSource();
-              source.buffer = buffer;
-              source.connect(ctx.destination);
-              activeSourceRef.current = source;
-
-              source.onended = () => {
-                if (!isNarratingRef.current || msg.id !== requestCounterRef.current) {
-                  return;
-                }
-                const nextIdx = activeIdxRef.current + 1;
-                if (nextIdx < sentencesRef.current.length) {
-                  speakSentenceAt(nextIdx);
-                } else {
-                  stopAudio();
-                }
-              };
-
-              source.start();
+              const wavUrl = float32ToWavBlobUrl(msg.samples, msg.sampleRate);
+              playUrlPersistently(wavUrl, msg.id, false);
             }
           };
         } catch {
@@ -1582,6 +1728,7 @@ function ReaderContent() {
       }
 
       cancelCurrentUtterance();
+      startSilentKeepAlive();
       setActiveSentenceIdx(idx);
       activeIdxRef.current = idx;
       const reqId = ++requestCounterRef.current;
@@ -1593,8 +1740,66 @@ function ReaderContent() {
         speed: speedRef.current,
       });
     },
-    [cancelCurrentUtterance, speakWithBrowserSpeech, stopAudio]
+    [
+      cancelCurrentUtterance,
+      fetchEdgeAudioBlobUrl,
+      getPersistentAudio,
+      releaseActiveObjectUrl,
+      speakWithBrowserSpeech,
+      startSilentKeepAlive,
+      stopSilentKeepAlive,
+    ]
   );
+
+  // Keep refs wired for auto-advancing across pages while locked/backgrounded
+  useEffect(() => {
+    advanceSpeakRef.current = speakSentenceAt;
+  }, [speakSentenceAt]);
+
+  useEffect(() => {
+    handleAutoAdvanceRef.current = async () => {
+      if (!isNarratingRef.current || isPausedRef.current) {
+        stopAudio();
+        return;
+      }
+
+      startSilentKeepAlive();
+
+      if (
+        formatRef.current === 'pdf' &&
+        pdfPageRef.current < pdfTotalPagesRef.current
+      ) {
+        const nextPage = pdfPageRef.current + 1;
+        triggerPageAnim('next');
+        await renderPdfPage(nextPage);
+        setTimeout(() => {
+          if (isNarratingRef.current && !isPausedRef.current) {
+            if (sentencesRef.current.length > 0) {
+              speakSentenceAt(0);
+            } else {
+              handleAutoAdvanceRef.current();
+            }
+          }
+        }, 120);
+        return;
+      }
+
+      if (formatRef.current === 'epub' && epubRenditionRef.current) {
+        pendingAutoReadRef.current = true;
+        triggerPageAnim('next');
+        epubRenditionRef.current.next();
+        return;
+      }
+
+      stopAudio();
+    };
+  }, [
+    renderPdfPage,
+    speakSentenceAt,
+    startSilentKeepAlive,
+    stopAudio,
+    triggerPageAnim,
+  ]);
 
   // Immediately restart current sentence with newly selected voice
   function handleVoiceChange(nextVoice: string) {
@@ -1630,6 +1835,9 @@ function ReaderContent() {
       isPausedRef.current = false;
       setIsNarrating(true);
       setIsPaused(false);
+      // Unlock persistent audio elements on user gesture for mobile background playback
+      getPersistentAudio();
+      startSilentKeepAlive();
       if ('mediaSession' in navigator) {
         navigator.mediaSession.playbackState = 'playing';
       }
@@ -1649,6 +1857,7 @@ function ReaderContent() {
         isPausedRef.current = true;
         setIsPaused(true);
         window.speechSynthesis.pause();
+        stopSilentKeepAlive();
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'paused';
         }
@@ -1656,26 +1865,39 @@ function ReaderContent() {
       return;
     }
 
-    if (audioCtxRef.current) {
+    const audio = audioElRef.current;
+    if (audio) {
       if (isPaused) {
         isPausedRef.current = false;
         setIsPaused(false);
-        await audioCtxRef.current.resume();
+        if (audio.src) {
+          await audio.play().catch(() => undefined);
+        } else {
+          speakSentenceAt(Math.max(0, activeIdxRef.current));
+        }
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'playing';
         }
       } else {
         isPausedRef.current = true;
         setIsPaused(true);
-        await audioCtxRef.current.suspend();
+        audio.pause();
+        stopSilentKeepAlive();
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'paused';
         }
       }
     }
-  }, [isNarrating, isPaused, speakSentenceAt]);
+  }, [
+    getPersistentAudio,
+    isNarrating,
+    isPaused,
+    speakSentenceAt,
+    startSilentKeepAlive,
+    stopSilentKeepAlive,
+  ]);
 
-  // Configure Media Session API for lock-screen controls
+  // Configure full Media Session API for lock-screen & Bluetooth earbud controls
   useEffect(() => {
     if (
       !book ||
@@ -1688,7 +1910,9 @@ function ReaderContent() {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: book.title,
       artist: book.author,
-      album: "Rick's Library",
+      album: currentLabel
+        ? `Rick's Library • ${currentLabel}`
+        : "Rick's Library",
       artwork: book.cover_url
         ? [{ src: book.cover_url, sizes: '512x512', type: 'image/jpeg' }]
         : [],
@@ -1709,14 +1933,13 @@ function ReaderContent() {
         );
       }
     });
-  }, [book, handlePlayPause, speakSentenceAt, stopAudio]);
+  }, [book, currentLabel, handlePlayPause, speakSentenceAt, stopAudio]);
 
   // Cleanup audio & worker on unmount
   useEffect(() => {
     return () => {
       stopAudio();
       workerRef.current?.terminate();
-      audioCtxRef.current?.close().catch(() => undefined);
     };
   }, [stopAudio]);
 
