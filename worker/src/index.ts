@@ -27,6 +27,13 @@ const ALLOWED_BOOK_TYPES = new Set([
   'application/epub+zip',
 ]);
 
+const GRADIO_SPACE_BASE = 'https://tonyassi-voice-clone.hf.space';
+const RICK_REF_CANDIDATES: Array<{ key: string; mime: string }> = [
+  { key: 'rick-voice.wav', mime: 'audio/wav' },
+  { key: 'rick-voice.mp3', mime: 'audio/mpeg' },
+  { key: 'rick-voice.m4a', mime: 'audio/mp4' },
+];
+
 function getCorsHeaders(request: Request, env: Env): HeadersInit {
   const origin = request.headers.get('Origin') || '*';
   const allowedOrigin = env.ALLOWED_ORIGIN || origin;
@@ -35,8 +42,19 @@ function getCorsHeaders(request: Request, env: Env): HeadersInit {
     'Access-Control-Allow-Origin': allowedOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'X-Cache',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
+  };
+}
+
+function getTtsCorsHeaders(): HeadersInit {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'X-Cache',
+    'Access-Control-Max-Age': '86400',
   };
 }
 
@@ -137,6 +155,7 @@ async function verifySupabaseJwt(
 }
 
 const ALLOWED_TTS_VOICES = new Set([
+  'rick-author',
   'en-IN-NeerjaNeural',
   'en-IN-PrabhatNeural',
   'en-IN-KavyaNeural',
@@ -153,38 +172,292 @@ function normalizeTtsRate(rate: unknown): string {
   return '+0%';
 }
 
-async function handleTtsRequest(
-  request: Request,
-  corsHeaders: HeadersInit
+async function sha256Hex(input: string): Promise<string> {
+  const encoded = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function synthesizeEdgeTts(
+  text: string,
+  voice: string,
+  rate: string,
+  corsHeaders: HeadersInit,
+  xCacheHeader?: string
 ): Promise<Response> {
-  if (request.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405, corsHeaders);
+  const communicate = new Communicate(text, { voice, rate });
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+
+  for await (const chunk of communicate.stream()) {
+    if (chunk.type === 'audio' && chunk.data) {
+      chunks.push(chunk.data);
+      totalLength += chunk.data.byteLength;
+    }
   }
 
-  let body: { text?: unknown; voice?: unknown; rate?: unknown };
+  if (totalLength === 0) {
+    return jsonResponse(
+      { error: 'No audio returned from Edge TTS service' },
+      502,
+      corsHeaders
+    );
+  }
+
+  const combined = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const part of chunks) {
+    combined.set(part, offset);
+    offset += part.byteLength;
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'public, max-age=86400',
+    ...(corsHeaders as Record<string, string>),
+  };
+  if (xCacheHeader) {
+    headers['X-Cache'] = xCacheHeader;
+  }
+
+  return new Response(combined, {
+    status: 200,
+    headers,
+  });
+}
+
+async function loadRickReferenceAudio(
+  env: Env
+): Promise<{ bytes: ArrayBuffer; key: string; mime: string } | null> {
+  for (const candidate of RICK_REF_CANDIDATES) {
+    const obj = await env.EBOOKS_BUCKET.get(candidate.key);
+    if (obj) {
+      return {
+        bytes: await obj.arrayBuffer(),
+        key: candidate.key,
+        mime: obj.httpMetadata?.contentType || candidate.mime,
+      };
+    }
+  }
+  return null;
+}
+
+async function cloneWithGradioSpace(
+  text: string,
+  refAudio: { bytes: ArrayBuffer; key: string; mime: string },
+  timeoutMs = 15000
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    // 1. Upload reference audio file to Gradio Space
+    const formData = new FormData();
+    formData.append(
+      'files',
+      new File([refAudio.bytes], refAudio.key, { type: refAudio.mime })
+    );
+
+    let uploadRes = await fetch(`${GRADIO_SPACE_BASE}/gradio_api/upload`, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+    if (uploadRes.status === 404) {
+      uploadRes = await fetch(`${GRADIO_SPACE_BASE}/upload`, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      });
+    }
+    if (!uploadRes.ok) {
+      throw new Error(`Gradio upload failed (${uploadRes.status})`);
+    }
+
+    const uploadedPaths = (await uploadRes.json()) as string[];
+    const serverPath = uploadedPaths?.[0];
+    if (!serverPath) {
+      throw new Error('Gradio upload returned no file path');
+    }
+
+    // 2. Enqueue prediction on /gradio_api/call/clone (fallback to /gradio_api/call/predict or /call/predict)
+    const callPayload = JSON.stringify({
+      data: [
+        text,
+        {
+          path: serverPath,
+          orig_name: refAudio.key,
+          mime_type: refAudio.mime,
+          meta: { _type: 'gradio.FileData' },
+        },
+      ],
+    });
+
+    const callCandidates = [
+      `${GRADIO_SPACE_BASE}/gradio_api/call/clone`,
+      `${GRADIO_SPACE_BASE}/call/clone`,
+      `${GRADIO_SPACE_BASE}/gradio_api/call/predict`,
+      `${GRADIO_SPACE_BASE}/call/predict`,
+    ];
+
+    let callUrlUsed = '';
+    let eventId = '';
+    for (const candidateUrl of callCandidates) {
+      const res = await fetch(candidateUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: callPayload,
+        signal: controller.signal,
+      });
+      if (res.status === 404) continue;
+      if (!res.ok) {
+        throw new Error(`Gradio call failed (${res.status})`);
+      }
+      const parsed = (await res.json()) as { event_id?: string };
+      if (!parsed?.event_id) {
+        throw new Error('Gradio call returned no event_id');
+      }
+      callUrlUsed = candidateUrl;
+      eventId = parsed.event_id;
+      break;
+    }
+
+    if (!eventId || !callUrlUsed) {
+      throw new Error('Gradio Space predict endpoint unavailable');
+    }
+
+    // 3. Stream SSE result from /call/<endpoint>/<event_id>
+    const sseRes = await fetch(`${callUrlUsed}/${eventId}`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!sseRes.ok) {
+      throw new Error(`Gradio SSE failed (${sseRes.status})`);
+    }
+
+    const sseText = await sseRes.text();
+    const lines = sseText.split(/\r?\n/);
+    let currentEvent = '';
+    let completeDataRaw: string | null = null;
+    let errorDataRaw: string | null = null;
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        const payload = line.slice(5).trim();
+        if (currentEvent === 'complete') {
+          completeDataRaw = payload;
+        } else if (currentEvent === 'error') {
+          errorDataRaw = payload;
+        }
+      }
+    }
+
+    if (errorDataRaw) {
+      throw new Error(`Gradio Space error: ${errorDataRaw}`);
+    }
+    if (!completeDataRaw) {
+      throw new Error('Gradio Space did not return complete event');
+    }
+
+    const completeArr = JSON.parse(completeDataRaw) as Array<
+      | string
+      | {
+          url?: string;
+          path?: string;
+          mime_type?: string;
+        }
+    >;
+    const firstOutput = completeArr?.[0];
+    if (!firstOutput) {
+      throw new Error('Gradio Space returned empty output');
+    }
+
+    let outputUrl = '';
+    let outputMime = 'audio/wav';
+    if (typeof firstOutput === 'string') {
+      outputUrl = firstOutput.startsWith('http')
+        ? firstOutput
+        : `${GRADIO_SPACE_BASE}/gradio_api/file=${firstOutput}`;
+    } else {
+      outputMime = firstOutput.mime_type || 'audio/wav';
+      if (firstOutput.url) {
+        outputUrl = firstOutput.url.startsWith('http')
+          ? firstOutput.url
+          : `${GRADIO_SPACE_BASE}${firstOutput.url}`;
+      } else if (firstOutput.path) {
+        outputUrl = `${GRADIO_SPACE_BASE}/gradio_api/file=${firstOutput.path}`;
+      }
+    }
+
+    if (!outputUrl) {
+      throw new Error('Gradio output missing audio URL');
+    }
+
+    // 4. Download cloned audio bytes
+    const audioRes = await fetch(outputUrl, { signal: controller.signal });
+    if (!audioRes.ok) {
+      throw new Error(`Failed to fetch cloned audio (${audioRes.status})`);
+    }
+
+    const contentType =
+      audioRes.headers.get('Content-Type') || outputMime || 'audio/wav';
+    const bytes = await audioRes.arrayBuffer();
+    if (bytes.byteLength === 0) {
+      throw new Error('Gradio returned empty audio file');
+    }
+
+    return { bytes, contentType };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleTtsRequest(request: Request, env: Env): Promise<Response> {
+  const ttsCors = getTtsCorsHeaders();
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: ttsCors });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, ttsCors);
+  }
+
+  let body: {
+    text?: unknown;
+    voice?: unknown;
+    rate?: unknown;
+    skipFallback?: unknown;
+  };
   try {
     body = (await request.json()) as {
       text?: unknown;
       voice?: unknown;
       rate?: unknown;
+      skipFallback?: unknown;
     };
   } catch {
-    return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+    return jsonResponse({ error: 'Invalid JSON body' }, 400, ttsCors);
   }
 
-  const text = typeof body.text === 'string' ? body.text.trim() : '';
-  if (!text) {
+  const normalizedText =
+    typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+  if (!normalizedText) {
     return jsonResponse(
       { error: 'Non-empty "text" field is required' },
       400,
-      corsHeaders
+      ttsCors
     );
   }
-  if (text.length > 2500) {
+  if (normalizedText.length > 2500) {
     return jsonResponse(
       { error: '"text" exceeds 2500 character limit' },
       400,
-      corsHeaders
+      ttsCors
     );
   }
 
@@ -194,42 +467,86 @@ async function handleTtsRequest(
     ? requestedVoice
     : 'en-IN-NeerjaNeural';
   const rate = normalizeTtsRate(body.rate);
+  const skipFallback = body.skipFallback === true;
 
-  try {
-    const communicate = new Communicate(text, { voice, rate });
-    const chunks: Uint8Array[] = [];
-    let totalLength = 0;
+  if (voice === 'rick-author') {
+    const hash = await sha256Hex(normalizedText);
+    const cacheKey = `tts-cache/rick/${hash}.wav`;
 
-    for await (const chunk of communicate.stream()) {
-      if (chunk.type === 'audio' && chunk.data) {
-        chunks.push(chunk.data);
-        totalLength += chunk.data.byteLength;
+    // 1. Check permanent R2 cache first
+    const cached = await env.EBOOKS_BUCKET.get(cacheKey);
+    if (cached) {
+      return new Response(cached.body, {
+        status: 200,
+        headers: {
+          'Content-Type': cached.httpMetadata?.contentType || 'audio/wav',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Cache': 'HIT',
+          ...ttsCors,
+        },
+      });
+    }
+
+    // 2. Clone via tonyassi/voice-clone Gradio Space using R2 reference audio
+    try {
+      const refAudio = await loadRickReferenceAudio(env);
+      if (!refAudio) {
+        throw new Error(
+          'Reference audio (rick-voice.wav / .mp3 / .m4a) not found in R2'
+        );
+      }
+
+      const cloned = await cloneWithGradioSpace(normalizedText, refAudio, 15000);
+
+      // Persist permanently in R2
+      await env.EBOOKS_BUCKET.put(cacheKey, cloned.bytes, {
+        httpMetadata: {
+          contentType: cloned.contentType,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      });
+
+      return new Response(cloned.bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': cloned.contentType,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Cache': 'MISS',
+          ...ttsCors,
+        },
+      });
+    } catch (err) {
+      const reason =
+        err instanceof Error ? err.message : 'Voice cloning service failed';
+      if (skipFallback) {
+        return jsonResponse({ error: reason }, 502, ttsCors);
+      }
+      // Graceful fallback to Edge-TTS en-IN-PrabhatNeural
+      try {
+        return await synthesizeEdgeTts(
+          normalizedText,
+          'en-IN-PrabhatNeural',
+          rate,
+          ttsCors,
+          'FALLBACK'
+        );
+      } catch (fallbackErr) {
+        return jsonResponse(
+          {
+            error:
+              fallbackErr instanceof Error
+                ? `Fallback TTS failed: ${fallbackErr.message}`
+                : reason,
+          },
+          502,
+          ttsCors
+        );
       }
     }
+  }
 
-    if (totalLength === 0) {
-      return jsonResponse(
-        { error: 'No audio returned from Edge TTS service' },
-        502,
-        corsHeaders
-      );
-    }
-
-    const combined = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const part of chunks) {
-      combined.set(part, offset);
-      offset += part.byteLength;
-    }
-
-    return new Response(combined, {
-      status: 200,
-      headers: {
-        'Content-Type': 'audio/mpeg',
-        'Cache-Control': 'public, max-age=86400',
-        ...corsHeaders,
-      },
-    });
+  try {
+    return await synthesizeEdgeTts(normalizedText, voice, rate, ttsCors);
   } catch (err) {
     return jsonResponse(
       {
@@ -239,7 +556,7 @@ async function handleTtsRequest(
             : 'Edge TTS synthesis failed',
       },
       502,
-      corsHeaders
+      ttsCors
     );
   }
 }
@@ -339,12 +656,12 @@ export default {
       return handleFileStreamRequest(request, url, env);
     }
 
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders });
+    if (url.pathname === '/tts') {
+      return handleTtsRequest(request, env);
     }
 
-    if (url.pathname === '/tts') {
-      return handleTtsRequest(request, corsHeaders);
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     if (url.pathname !== '/upload') {
