@@ -68,16 +68,6 @@ interface VoiceOption {
 
 const KOKORO_VOICES: VoiceOption[] = [
   {
-    id: 'rick-author',
-    label: "Rick's Voice (Author)",
-    shortLabel: "Rick's Voice",
-    provider: 'edge',
-    langPrefix: 'en-IN',
-    gender: 'male',
-    preferredNames: ['prabhat', 'ravi', 'rishi', 'hemant', 'arjun'],
-    fallbackSlot: 1,
-  },
-  {
     id: 'en-IN-PrabhatNeural',
     label: 'Indian English — Prabhat (Male)',
     shortLabel: 'Prabhat',
@@ -231,6 +221,9 @@ const KOKORO_VOICES: VoiceOption[] = [
 
 const PLAYBACK_SPEEDS = [0.8, 1.0, 1.25, 1.5];
 
+const READER_THEME_KEY = 'ricks_library_reader_theme';
+const READER_VOICE_KEY = 'ricks_library_reader_voice';
+
 const THEME_STYLES: Record<
   ReaderTheme,
   {
@@ -246,16 +239,16 @@ const THEME_STYLES: Record<
   light: {
     bg: 'bg-[#F8F4EA]',
     surface: 'bg-[#FFFDF8]',
-    paper: 'bg-[#FFFDF8]',
+    paper: 'bg-[#F8F4EA]',
     text: 'text-[#1E1B18]',
     border: 'border-[#B45309]/25',
     muted: 'text-[#1E1B18]/60',
     pillActive: 'bg-[#EFE4CC] text-[#7C2D12] font-semibold',
   },
   sepia: {
-    bg: 'bg-[#EFE3C8]',
+    bg: 'bg-[#EFE4CE]',
     surface: 'bg-[#F8EED8]',
-    paper: 'bg-[#FBF3E0]',
+    paper: 'bg-[#EFE4CE]',
     text: 'text-[#3B2A1A]',
     border: 'border-[#B45309]/35',
     muted: 'text-[#6E5338]',
@@ -264,7 +257,7 @@ const THEME_STYLES: Record<
   dark: {
     bg: 'bg-[#141210]',
     surface: 'bg-[#1E1B18]',
-    paper: 'bg-[#1E1B18]',
+    paper: 'bg-[#141210]',
     text: 'text-[#F5EFE2]',
     border: 'border-[#B45309]/30',
     muted: 'text-[#C8BFA9]',
@@ -411,10 +404,10 @@ function ReaderContent() {
   const [pdfSentences, setPdfSentences] = useState<PdfSentence[]>([]);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(-1);
 
-  // Audio Narration (Kokoro Web Worker + SpeechSynthesis fallback)
+  // Audio Narration (Edge TTS + Kokoro Web Worker + SpeechSynthesis fallback)
   const [isNarrating, setIsNarrating] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [voice, setVoice] = useState('rick-author');
+  const [voice, setVoice] = useState('en-IN-PrabhatNeural');
   const [speed, setSpeed] = useState(1.0);
   const [modelProgress, setModelProgress] = useState<number | null>(null);
   const [modelStatus, setModelStatus] = useState('');
@@ -475,6 +468,47 @@ function ReaderContent() {
   useEffect(() => {
     activeIdxRef.current = activeSentenceIdx;
   }, [activeSentenceIdx]);
+
+  // Restore saved reader theme & voice preferences on mount (resetting legacy rick-author)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const savedTheme = localStorage.getItem(READER_THEME_KEY);
+      if (
+        savedTheme === 'light' ||
+        savedTheme === 'sepia' ||
+        savedTheme === 'dark'
+      ) {
+        setTheme(savedTheme);
+      }
+
+      const savedVoice = localStorage.getItem(READER_VOICE_KEY);
+      if (savedVoice) {
+        const isValidVoice =
+          savedVoice !== 'rick-author' &&
+          KOKORO_VOICES.some((v) => v.id === savedVoice);
+        if (isValidVoice) {
+          setVoice(savedVoice);
+          voiceRef.current = savedVoice;
+        } else {
+          setVoice('en-IN-PrabhatNeural');
+          voiceRef.current = 'en-IN-PrabhatNeural';
+          localStorage.setItem(READER_VOICE_KEY, 'en-IN-PrabhatNeural');
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  const handleThemeChange = useCallback((nextTheme: ReaderTheme) => {
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem(READER_THEME_KEY, nextTheme);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   useEffect(() => {
     voiceRef.current = voice;
@@ -1300,10 +1334,7 @@ function ReaderContent() {
       }
 
       const rateStr = speedToEdgeRate(speedVal);
-      const cacheKey =
-        voiceId === 'rick-author'
-          ? `${voiceId}|${text}`
-          : `${voiceId}|${rateStr}|${text}`;
+      const cacheKey = `${voiceId}|${rateStr}|${text}`;
       const existing = edgePrefetchRef.current.get(cacheKey);
       if (existing) return existing;
 
@@ -1404,8 +1435,7 @@ function ReaderContent() {
         }
 
         audio.src = audioUrl;
-        audio.playbackRate =
-          selectedSpec.id === 'rick-author' ? speedRef.current : 1.0;
+        audio.playbackRate = 1.0;
 
         audio.onended = () => {
           if (
@@ -1661,6 +1691,11 @@ function ReaderContent() {
     useSpeechFallbackRef.current = false;
     setUsingFallbackVoice(false);
     setModelStatus('');
+    try {
+      localStorage.setItem(READER_VOICE_KEY, nextVoice);
+    } catch {
+      // Ignore storage quota errors
+    }
 
     if (isNarratingRef.current && !isPausedRef.current) {
       cancelCurrentUtterance();
@@ -1673,16 +1708,6 @@ function ReaderContent() {
   function handleSpeedChange(nextSpeed: number) {
     setSpeed(nextSpeed);
     speedRef.current = nextSpeed;
-
-    if (
-      voiceRef.current === 'rick-author' &&
-      audioElRef.current &&
-      isNarratingRef.current &&
-      !isPausedRef.current
-    ) {
-      audioElRef.current.playbackRate = nextSpeed;
-      return;
-    }
 
     if (isNarratingRef.current && !isPausedRef.current) {
       cancelCurrentUtterance();
@@ -1993,9 +2018,9 @@ function ReaderContent() {
 
       {/* Top Reader Toolbar with Hanging Gold Ribbon Bookmark */}
       <header
-        className={`relative z-20 flex shrink-0 items-center justify-between border-b px-3 py-2 sm:px-5 ${palette.surface} ${palette.border}`}
+        className={`relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:flex-nowrap sm:px-5 ${palette.surface} ${palette.border}`}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2 pr-10 sm:pr-0">
           <Link
             href="/"
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium hover:bg-black/5"
@@ -2013,15 +2038,20 @@ function ReaderContent() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 pr-11 sm:gap-2 sm:pr-14">
-          {/* Theme Switcher */}
-          <div className="hidden items-center gap-0.5 rounded-lg border border-[#B45309]/25 bg-black/[0.03] p-0.5 sm:flex">
+        <div className="flex w-full items-center justify-between gap-1.5 sm:w-auto sm:justify-end sm:gap-2 sm:pr-14">
+          {/* Always-visible Light | Sepia | Dark Theme Switcher */}
+          <div
+            role="group"
+            aria-label="Reading theme"
+            className="flex items-center gap-0.5 rounded-lg border border-[#B45309]/25 bg-black/[0.03] p-0.5"
+          >
             {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((t) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setTheme(t)}
-                className={`rounded-md px-2.5 py-1 text-[11px] capitalize transition-colors ${
+                onClick={() => handleThemeChange(t)}
+                aria-pressed={theme === t}
+                className={`rounded-md px-2 py-1 text-[10px] capitalize transition-colors sm:px-2.5 sm:text-[11px] ${
                   theme === t ? palette.pillActive : 'hover:bg-black/5'
                 }`}
               >
@@ -2030,59 +2060,61 @@ function ReaderContent() {
             ))}
           </div>
 
-          {/* Font size / PDF zoom */}
-          <div className="flex items-center gap-1 rounded-lg border border-[#B45309]/25 px-1.5 py-0.5">
+          <div className="flex items-center gap-1.5">
+            {/* Font size / PDF zoom */}
+            <div className="flex items-center gap-1 rounded-lg border border-[#B45309]/25 px-1.5 py-0.5">
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+                aria-label="Decrease font size"
+                className="rounded p-1 hover:bg-black/5"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-6 text-center text-[11px] font-medium">
+                {fontSize}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.min(26, s + 2))}
+                aria-label="Increase font size"
+                className="rounded p-1 hover:bg-black/5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Bookmark Drawer Button with Red Count Badge */}
             <button
               type="button"
-              onClick={() => setFontSize((s) => Math.max(14, s - 2))}
-              aria-label="Decrease font size"
-              className="rounded p-1 hover:bg-black/5"
+              onClick={() => {
+                setDrawerTab('bookmarks');
+                setDrawerOpen(true);
+              }}
+              aria-label="Open saved bookmarks"
+              className="relative rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
             >
-              <Minus className="h-3.5 w-3.5" />
+              <Bookmark className="h-4 w-4 text-[#7C2D12]" />
+              {bookmarks.length > 0 && (
+                <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#991B1B] px-1 text-[9px] font-bold text-white shadow-sm">
+                  {bookmarks.length}
+                </span>
+              )}
             </button>
-            <span className="w-6 text-center text-[11px] font-medium">
-              {fontSize}
-            </span>
+
+            {/* Chapters Drawer Button */}
             <button
               type="button"
-              onClick={() => setFontSize((s) => Math.min(26, s + 2))}
-              aria-label="Increase font size"
-              className="rounded p-1 hover:bg-black/5"
+              onClick={() => {
+                setDrawerTab('chapters');
+                setDrawerOpen(true);
+              }}
+              aria-label="Open chapters"
+              className="rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <List className="h-4 w-4" />
             </button>
           </div>
-
-          {/* Bookmark Drawer Button with Red Count Badge */}
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerTab('bookmarks');
-              setDrawerOpen(true);
-            }}
-            aria-label="Open saved bookmarks"
-            className="relative rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
-          >
-            <Bookmark className="h-4 w-4 text-[#7C2D12]" />
-            {bookmarks.length > 0 && (
-              <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#991B1B] px-1 text-[9px] font-bold text-white shadow-sm">
-                {bookmarks.length}
-              </span>
-            )}
-          </button>
-
-          {/* Chapters Drawer Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerTab('chapters');
-              setDrawerOpen(true);
-            }}
-            aria-label="Open chapters"
-            className="rounded-lg border border-[#B45309]/25 p-1.5 hover:bg-black/5"
-          >
-            <List className="h-4 w-4" />
-          </button>
         </div>
 
         {/* Hanging Ribbon Bookmark Toggle (Top-Right Edge, fills antique gold #B45309 when saved) */}
@@ -2141,16 +2173,26 @@ function ReaderContent() {
             {format === 'epub' ? (
               <div ref={epubContainerRef} className="h-full w-full" />
             ) : (
-              <div className="relative inline-block">
+              <div
+                className={`relative inline-block ${
+                  theme === 'dark'
+                    ? 'bg-[#141210]'
+                    : theme === 'sepia'
+                    ? 'bg-[#EFE4CE]'
+                    : 'bg-[#F8F4EA]'
+                }`}
+              >
                 <canvas
                   ref={pdfCanvasRef}
-                  className={`block ${
-                    theme === 'dark'
-                      ? 'invert hue-rotate-180'
-                      : theme === 'sepia'
-                      ? 'sepia-[.32] brightness-95'
-                      : ''
-                  }`}
+                  style={{
+                    filter:
+                      theme === 'dark'
+                        ? 'invert(0.88) hue-rotate(180deg) contrast(0.92)'
+                        : theme === 'sepia'
+                        ? 'sepia(0.35) brightness(0.95) contrast(0.98)'
+                        : undefined,
+                  }}
+                  className="block transition-[filter] duration-200"
                 />
                 {/* Interactive overlay canvas: antique-gold highlights + tap/click any sentence to read */}
                 <canvas

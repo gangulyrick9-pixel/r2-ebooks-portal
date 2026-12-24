@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   BookOpen,
@@ -14,16 +14,11 @@ import {
   LogOut,
   Mail,
   MessageSquare,
-  Pause,
-  Play,
-  Square,
   Trash2,
   UploadCloud,
   Users,
-  Volume2,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
-import { extractPdfPageSentences } from '@/lib/pdfSentences';
 import {
   type Book,
   type FeedbackMessage,
@@ -33,26 +28,6 @@ import {
 } from '@/lib/supabase';
 
 type AdminTab = 'books' | 'readers' | 'messages';
-
-interface PrecacheState {
-  bookId: string;
-  bookTitle: string;
-  status: 'loading_pdf' | 'running' | 'paused' | 'completed';
-  currentPage: number;
-  totalPages: number;
-  cachedCount: number;
-  hitCount: number;
-  missCount: number;
-  totalSentences: number;
-  errorMessage?: string;
-}
-
-function getWorkerBaseUrl(): string {
-  const configured =
-    process.env.NEXT_PUBLIC_UPLOAD_WORKER_URL ||
-    'https://ebooks-r2-uploader.gangulyrick9.workers.dev';
-  return configured.trim().replace(/\/+$/, '');
-}
 
 function buildUploadEndpoint(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
@@ -127,16 +102,6 @@ export default function AdminPortalPage() {
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(
     null
   );
-
-  // Pre-Cache Rick's Voice generator state
-  const [precache, setPrecache] = useState<PrecacheState | null>(null);
-  const precachePagesRef = useRef<string[][]>([]);
-  const precacheCursorRef = useRef<{ pageIdx: number; sentenceIdx: number }>({
-    pageIdx: 0,
-    sentenceIdx: 0,
-  });
-  const precachePauseRef = useRef(false);
-  const precacheStopRef = useRef(false);
 
   const fetchBooks = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -487,248 +452,6 @@ export default function AdminPortalPage() {
     URL.revokeObjectURL(url);
   }
 
-  const runPrecacheLoop = useCallback(async () => {
-    const workerBase = getWorkerBaseUrl();
-    const pages = precachePagesRef.current;
-
-    for (
-      let p = precacheCursorRef.current.pageIdx;
-      p < pages.length;
-      p++
-    ) {
-      const pageSentences = pages[p];
-      const startSentence =
-        p === precacheCursorRef.current.pageIdx
-          ? precacheCursorRef.current.sentenceIdx
-          : 0;
-
-      for (let s = startSentence; s < pageSentences.length; s++) {
-        if (precacheStopRef.current) {
-          setPrecache(null);
-          return;
-        }
-        if (precachePauseRef.current) {
-          precacheCursorRef.current = { pageIdx: p, sentenceIdx: s };
-          setPrecache((prev) =>
-            prev ? { ...prev, status: 'paused', currentPage: p + 1 } : null
-          );
-          return;
-        }
-
-        const sentenceText = pageSentences[s];
-        setPrecache((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: 'running',
-                currentPage: p + 1,
-                errorMessage: undefined,
-              }
-            : null
-        );
-
-        try {
-          const res = await fetch(`${workerBase}/tts`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text: sentenceText,
-              voice: 'rick-author',
-              skipFallback: true,
-            }),
-          });
-
-          if (!res.ok) {
-            let errMsg = `TTS returned HTTP ${res.status}`;
-            try {
-              const errJson = (await res.json()) as { error?: string };
-              if (errJson?.error) errMsg = errJson.error;
-            } catch {
-              // Ignore non-JSON error body
-            }
-            precacheCursorRef.current = { pageIdx: p, sentenceIdx: s };
-            setPrecache((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    status: 'paused',
-                    currentPage: p + 1,
-                    errorMessage: `${errMsg}. Click Resume to continue from Page ${
-                      p + 1
-                    }.`,
-                  }
-                : null
-            );
-            return;
-          }
-
-          const xCache = (res.headers.get('X-Cache') || '').toUpperCase();
-          await res.arrayBuffer();
-
-          const isHit = xCache === 'HIT';
-          setPrecache((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  currentPage: p + 1,
-                  cachedCount: prev.cachedCount + 1,
-                  hitCount: prev.hitCount + (isHit ? 1 : 0),
-                  missCount: prev.missCount + (isHit ? 0 : 1),
-                }
-              : null
-          );
-
-          // Advance cursor past completed sentence
-          if (s + 1 < pageSentences.length) {
-            precacheCursorRef.current = { pageIdx: p, sentenceIdx: s + 1 };
-          } else {
-            precacheCursorRef.current = { pageIdx: p + 1, sentenceIdx: 0 };
-          }
-
-          // 600ms rate-limit guard between uncached Hugging Face ZeroGPU calls
-          if (!isHit && !precachePauseRef.current && !precacheStopRef.current) {
-            await new Promise((resolve) => setTimeout(resolve, 600));
-          }
-        } catch (err) {
-          precacheCursorRef.current = { pageIdx: p, sentenceIdx: s };
-          setPrecache((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: 'paused',
-                  currentPage: p + 1,
-                  errorMessage: `${getErrorMessage(
-                    err,
-                    'Network error'
-                  )}. Click Resume to continue.`,
-                }
-              : null
-          );
-          return;
-        }
-      }
-
-      if (pageSentences.length === 0) {
-        precacheCursorRef.current = { pageIdx: p + 1, sentenceIdx: 0 };
-      }
-    }
-
-    setPrecache((prev) =>
-      prev
-        ? {
-            ...prev,
-            status: 'completed',
-            currentPage: pages.length,
-          }
-        : null
-    );
-  }, []);
-
-  async function handleStartPrecache(book: Book) {
-    if (!/\.pdf(\?.*)?$/i.test(book.book_url)) {
-      setUploadError(
-        'Pre-Cache Rick\'s Voice currently supports PDF books.'
-      );
-      return;
-    }
-
-    precacheStopRef.current = false;
-    precachePauseRef.current = false;
-    precacheCursorRef.current = { pageIdx: 0, sentenceIdx: 0 };
-    precachePagesRef.current = [];
-    setUploadError(null);
-
-    setPrecache({
-      bookId: book.id,
-      bookTitle: book.title,
-      status: 'loading_pdf',
-      currentPage: 0,
-      totalPages: 0,
-      cachedCount: 0,
-      hitCount: 0,
-      missCount: 0,
-      totalSentences: 0,
-    });
-
-    try {
-      const workerBase = getWorkerBaseUrl();
-      const fileUrl = `${workerBase}/file?url=${encodeURIComponent(
-        book.book_url
-      )}`;
-      const pdfRes = await fetch(fileUrl);
-      if (!pdfRes.ok) {
-        throw new Error(`Failed to fetch PDF (${pdfRes.status})`);
-      }
-      const arrayBuffer = await pdfRes.arrayBuffer();
-
-      const pdfjsLib = await import('pdfjs-dist');
-      pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
-
-      const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      const allPages: string[][] = [];
-      let totalSentences = 0;
-
-      for (let i = 1; i <= pdfDoc.numPages; i++) {
-        if (precacheStopRef.current) {
-          setPrecache(null);
-          return;
-        }
-        const page = await pdfDoc.getPage(i);
-        const extracted = await extractPdfPageSentences(
-          page,
-          pdfjsLib,
-          page.getViewport({ scale: 1.35 }),
-          1
-        );
-        const texts = extracted.map((s) => s.text);
-        allPages.push(texts);
-        totalSentences += texts.length;
-      }
-
-      precachePagesRef.current = allPages;
-      setPrecache({
-        bookId: book.id,
-        bookTitle: book.title,
-        status: 'running',
-        currentPage: 1,
-        totalPages: pdfDoc.numPages,
-        cachedCount: 0,
-        hitCount: 0,
-        missCount: 0,
-        totalSentences,
-      });
-
-      await runPrecacheLoop();
-    } catch (err) {
-      setPrecache((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: 'paused',
-              errorMessage: getErrorMessage(err, 'Failed to load PDF pages.'),
-            }
-          : null
-      );
-    }
-  }
-
-  function handlePausePrecache() {
-    precachePauseRef.current = true;
-  }
-
-  function handleResumePrecache() {
-    if (!precache) return;
-    precachePauseRef.current = false;
-    precacheStopRef.current = false;
-    runPrecacheLoop();
-  }
-
-  function handleStopPrecache() {
-    precacheStopRef.current = true;
-    precachePauseRef.current = false;
-    setPrecache(null);
-  }
-
   if (!isSupabaseConfigured) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
@@ -1054,88 +777,6 @@ export default function AdminPortalPage() {
                   </div>
                 </div>
 
-                {precache && (
-                  <div className="mt-5 rounded-xl border border-[#B45309]/35 bg-[#F8F4EA] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate font-serif text-sm font-semibold text-[#1E1B18]">
-                          Pre-Caching Rick&apos;s Voice: {precache.bookTitle}
-                        </p>
-                        <p className="mt-0.5 text-xs text-[#7C2D12]">
-                          {precache.status === 'loading_pdf'
-                            ? 'Extracting sentences from PDF...'
-                            : `Page ${precache.currentPage} / ${precache.totalPages} — ${precache.cachedCount} / ${precache.totalSentences} sentences cached in R2 (${precache.hitCount} HIT, ${precache.missCount} new)`}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        {precache.status === 'running' && (
-                          <button
-                            type="button"
-                            onClick={handlePausePrecache}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#B45309]/40 bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E1B18] hover:bg-[#EFE4CC]"
-                          >
-                            <Pause className="h-3.5 w-3.5" />
-                            <span>Pause</span>
-                          </button>
-                        )}
-                        {precache.status === 'paused' && (
-                          <button
-                            type="button"
-                            onClick={handleResumePrecache}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#1E1B18] px-2.5 py-1.5 text-xs font-medium text-[#E7BE73] hover:bg-[#2C2722]"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            <span>Resume</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleStopPrecache}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
-                        >
-                          <Square className="h-3 w-3" />
-                          <span>Close</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {precache.totalSentences > 0 && (
-                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#B45309]/15">
-                        <div
-                          className="h-full bg-[#B45309] transition-all duration-300"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (precache.cachedCount /
-                                  precache.totalSentences) *
-                                  100
-                              )
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    )}
-
-                    {precache.status === 'completed' && (
-                      <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-800">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>
-                          All {precache.cachedCount} sentences are permanently
-                          cached in Cloudflare R2!
-                        </span>
-                      </p>
-                    )}
-
-                    {precache.errorMessage && (
-                      <p className="mt-2 text-xs text-red-700">
-                        {precache.errorMessage}
-                      </p>
-                    )}
-                  </div>
-                )}
-
                 {booksLoading ? (
                   <div className="flex items-center justify-center py-16 text-slate-500">
                     <Loader2 className="h-6 w-6 animate-spin" />
@@ -1146,85 +787,57 @@ export default function AdminPortalPage() {
                   </div>
                 ) : (
                   <ul className="mt-6 divide-y divide-stone-200">
-                    {books.map((book) => {
-                      const isPdfBook = /\.pdf(\?.*)?$/i.test(book.book_url);
-                      const isThisPrecaching =
-                        precache?.bookId === book.id &&
-                        (precache.status === 'loading_pdf' ||
-                          precache.status === 'running');
-                      return (
-                        <li
-                          key={book.id}
-                          className="flex flex-col justify-between gap-4 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
-                        >
-                          <div className="flex min-w-0 items-center gap-4">
-                            <img
-                              src={book.cover_url}
-                              alt={book.title}
-                              className="h-16 w-12 shrink-0 rounded-lg border border-stone-200 object-cover"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate font-serif text-base font-semibold text-slate-900">
-                                {book.title}
-                              </p>
-                              <p className="truncate text-xs text-slate-500">
-                                by {book.author}
-                              </p>
-                              <div className="mt-1.5 flex items-center gap-2">
-                                <span className="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                                  {book.storage_provider}
-                                </span>
-                                <a
-                                  href={book.book_url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
-                                >
-                                  <span>View file</span>
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              </div>
+                    {books.map((book) => (
+                      <li
+                        key={book.id}
+                        className="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"
+                      >
+                        <div className="flex min-w-0 items-center gap-4">
+                          <img
+                            src={book.cover_url}
+                            alt={book.title}
+                            className="h-16 w-12 shrink-0 rounded-lg border border-stone-200 object-cover"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-serif text-base font-semibold text-slate-900">
+                              {book.title}
+                            </p>
+                            <p className="truncate text-xs text-slate-500">
+                              by {book.author}
+                            </p>
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <span className="inline-flex items-center rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                {book.storage_provider}
+                              </span>
+                              <a
+                                href={book.book_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                              >
+                                <span>View file</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
                             </div>
                           </div>
+                        </div>
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
-                            {isPdfBook && (
-                              <button
-                                type="button"
-                                onClick={() => handleStartPrecache(book)}
-                                disabled={
-                                  precache?.status === 'running' ||
-                                  precache?.status === 'loading_pdf'
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#B45309]/45 bg-[#F8F4EA] px-3 py-2 text-xs font-medium text-[#7C2D12] transition-colors hover:bg-[#EFE4CC] disabled:opacity-50"
-                              >
-                                {isThisPrecaching ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Volume2 className="h-3.5 w-3.5 text-[#B45309]" />
-                                )}
-                                <span>Pre-Cache Rick&apos;s Voice</span>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBook(book)}
-                              disabled={deletingBookId === book.id}
-                              aria-label={`Delete ${book.title}`}
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
-                            >
-                              {deletingBookId === book.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBook(book)}
+                          disabled={deletingBookId === book.id}
+                          aria-label={`Delete ${book.title}`}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
+                        >
+                          {deletingBookId === book.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>Delete</span>
+                        </button>
+                      </li>
+                    ))}
                   </ul>
                 )}
               </div>
