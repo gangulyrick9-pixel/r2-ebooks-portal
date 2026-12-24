@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   BookOpen,
   Download,
+  Feather,
   Loader2,
   Search,
   Share,
@@ -12,6 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
+import {
+  ReaderWelcomeGate,
+  WriteToMeModal,
+} from '@/components/ReaderModals';
 import {
   type Book,
   getSupabaseClient,
@@ -207,6 +212,7 @@ export default function HomePage() {
   const [isIos, setIsIos] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
   const [showIosGuide, setShowIosGuide] = useState(false);
+  const [writeModalOpen, setWriteModalOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -474,11 +480,27 @@ export default function HomePage() {
         </div>
       </main>
 
-      <footer className="border-t border-[#B45309]/20 bg-[#F3ECE0]/70 py-5 text-center text-xs tracking-wide text-[#1E1B18]/65">
-        <span className="font-serif font-semibold text-[#1E1B18]">
-          Rick&apos;s Library
-        </span>
+      <footer className="border-t border-[#B45309]/20 bg-[#F3ECE0]/70 py-6 text-center text-xs tracking-wide text-[#1E1B18]/65">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-4 sm:flex-row sm:px-8 lg:px-14">
+          <span className="font-serif font-semibold text-[#1E1B18]">
+            Rick&apos;s Library
+          </span>
+          <button
+            type="button"
+            onClick={() => setWriteModalOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-[#B45309]/45 bg-[#FFFDF8] px-4 py-1.5 font-serif text-xs font-semibold text-[#7C2D12] shadow-xs transition-colors hover:border-[#B45309] hover:bg-[#EFE4CC]"
+          >
+            <Feather className="h-3.5 w-3.5 text-[#B45309]" />
+            <span>Write to Me</span>
+          </button>
+        </div>
       </footer>
+
+      <ReaderWelcomeGate />
+      <WriteToMeModal
+        open={writeModalOpen}
+        onClose={() => setWriteModalOpen(false)}
+      />
 
       {showIosGuide && (
         <div

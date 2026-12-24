@@ -32,3 +32,63 @@ create policy "Authenticated users can delete books"
   for delete
   to authenticated
   using (true);
+
+-- Registered Readers (Welcome Gate)
+create table if not exists public.readers (
+  id uuid primary key default gen_random_uuid(),
+  full_name text not null,
+  age integer not null check (age >= 5 and age <= 120),
+  email text not null unique,
+  phone text not null,
+  welcome_note text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.readers enable row level security;
+
+create policy "Anyone can register as reader"
+  on public.readers
+  for insert
+  to anon, authenticated
+  with check (true);
+
+create policy "Authenticated admin can view readers"
+  on public.readers
+  for select
+  to authenticated
+  using (true);
+
+create policy "Authenticated admin can delete readers"
+  on public.readers
+  for delete
+  to authenticated
+  using (true);
+
+-- Reader Feedback Messages ("Write to Me")
+create table if not exists public.feedback (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  email text not null,
+  message text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.feedback enable row level security;
+
+create policy "Anyone can submit feedback"
+  on public.feedback
+  for insert
+  to anon, authenticated
+  with check (true);
+
+create policy "Authenticated admin can view feedback"
+  on public.feedback
+  for select
+  to authenticated
+  using (true);
+
+create policy "Authenticated admin can delete feedback"
+  on public.feedback
+  for delete
+  to authenticated
+  using (true);

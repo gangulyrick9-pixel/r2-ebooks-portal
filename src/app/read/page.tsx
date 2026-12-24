@@ -16,6 +16,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Feather,
   List,
   Loader2,
   Minus,
@@ -34,6 +35,7 @@ import {
   getSupabaseClient,
   isSupabaseConfigured,
 } from '@/lib/supabase';
+import { WriteToMeModal } from '@/components/ReaderModals';
 
 type ReaderTheme = 'light' | 'sepia' | 'dark';
 
@@ -439,6 +441,7 @@ function ReaderContent() {
   const [fontSize, setFontSize] = useState(18);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'bookmarks' | 'chapters'>('bookmarks');
+  const [writeModalOpen, setWriteModalOpen] = useState(false);
 
   // Navigation & position
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
@@ -2677,9 +2680,28 @@ function ReaderContent() {
                 </ul>
               )}
             </div>
+
+            <div className="border-t border-[#B45309]/20 p-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setWriteModalOpen(true);
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#B45309]/50 bg-[#1E1B18] px-4 py-2.5 font-serif text-xs font-medium tracking-wide text-[#E7BE73] shadow-sm ring-1 ring-inset ring-[#B45309]/30 transition-colors hover:bg-[#2A2520]"
+              >
+                <Feather className="h-3.5 w-3.5" />
+                <span>Write to Me</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      <WriteToMeModal
+        open={writeModalOpen}
+        onClose={() => setWriteModalOpen(false)}
+      />
     </div>
   );
 }
